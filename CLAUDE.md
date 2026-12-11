@@ -21,8 +21,9 @@ npx prettier --write .          # Fix formatting
 
 ```bash
 composer install                # Install PHP dependencies
-vendor/bin/phpcs                # Lint PHP (uses phpcs.xml config — WordPress standards + PHP 7.4 compat)
-vendor/bin/phpcbf               # Auto-fix PHP standards violations
+vendor/bin/phpcs --standard=helloextend-protection/phpcs.xml    # Lint PHP
+vendor/bin/phpcbf --standard=helloextend-protection/phpcs.xml   # Auto-fix PHP standards violations
+vendor/bin/phpcs --standard=PHPCompatibility --runtime-set testVersion 8.2- helloextend-protection/src  # src/ PHP 8.2 check
 ```
 
 ### E2E Tests (Cypress)
@@ -85,5 +86,5 @@ All Extend API calls (contract creation, cancellation) are made server-side from
 - **Vanilla JS / jQuery** — no build step for frontend JS; files are served directly
 - **pnpm 10.30.3** — pinned, use pnpm not npm
 - **Cypress 10** — E2E tests only, no unit tests
-- **PHPCS** with WordPress Coding Standards + PHPCompatibility rules (configured in `phpcs.xml`)
+- **PHPCS** with WordPress Coding Standards 3 + PHPCompatibility, configured in `helloextend-protection/phpcs.xml`. Legacy code uses WordPress style and must stay PHP 7.4 compatible; the refactored `src/` uses PSR-12 formatting (WordPress security, i18n, naming and docs rules still apply) and targets PHP 8.2
 - **ESLint** with `@wordpress/eslint-plugin` (configured in `.eslintrc.json`)
