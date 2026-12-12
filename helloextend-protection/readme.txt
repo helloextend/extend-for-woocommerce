@@ -5,7 +5,7 @@ Contributors: santiagoenciso33, jmbextend, alexsmithext, helloextend
 Tags: extend, protection, tracking
 Requires at least: 4.1
 Tested up to: 7.1
-Stable tag: 1.3.1
+Stable tag: 1.3.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -78,6 +78,13 @@ For more information on our terms of service and privacy policy, visit the links
 4. Extend's settings page in wp-admin.
 
 == Changelog ==
+= 1.3.2 2026-12-12 =
+* Security - outgoing HTTPS requests verify TLS certificates again. A global override had turned verification off for the whole site, including the request that sends the Extend API client ID and secret
+* Security - contract links on the admin order screen no longer carry the store's API access token
+* Security - saved client secrets are no longer sent back to the browser on the settings page. Leave the field blank to keep the saved secret
+* Security - log viewer and ignored-category actions require the manage_options capability and a nonce, and no longer accept logged-out requests. The storefront log endpoint requires a nonce
+* Fix - uninstalling the plugin removes its settings, credentials, cached tokens and logs, on every site of a multisite network
+
 = 1.3.1 2026-11-12 =
 * Fix - the product protection offer did not appear at all on themes whose product template fires none of WooCommerce's add to cart hooks, because the offer's scripts were loaded from that same hook. They now load on every product page, and the offer is placed next to the add to cart button when the theme renders nowhere for it to go
 * Fix - turning off "Display offers on product page" also stopped the offer modal opening on add to cart, even with "Display offers in a modal (PDP and cart)" switched on. The two settings are independent again
