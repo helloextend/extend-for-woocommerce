@@ -345,9 +345,6 @@ if (!function_exists('helloextend_write_log')) {
 }
 
 
-/* local bypass of curl error ssl */
-add_filter('https_ssl_verify', '__return_false');
-
 function helloextend_product_protection_create()
 {
     if (isset($_POST['helloextend-product-protection-create'])) {
@@ -872,8 +869,6 @@ function helloextend_add_protection_contract($item_id, $item)
             $url         = 'https://customers.extend.com/en-US/warranty_terms';
         }
 
-        $token = HelloExtend_Protection_Global::helloextend_get_token();
-
         // Get product object
         if (method_exists($item, 'get_product')) {
             $product = $item->get_product();
@@ -884,10 +879,11 @@ function helloextend_add_protection_contract($item_id, $item)
 
                     foreach ($contracts as $product_covered => $contract_id) {
                         if ( isset( $helloextend_meta_data['covered_product_id'] ) && $helloextend_meta_data['covered_product_id'] == $product_covered ) {
+                            // Never put the store's API access token in this link: it would
+                            // leak through browser history, Referer headers and copied URLs.
                             $link = add_query_arg(
                                 array(
-                                    'contractId'  => rawurlencode( $contract_id ),
-                                    'accessToken' => rawurlencode( $token ),
+                                    'contractId' => rawurlencode( $contract_id ),
                                     ),
                                 $url
                                 );

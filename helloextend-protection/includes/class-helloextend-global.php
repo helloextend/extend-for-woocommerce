@@ -741,7 +741,10 @@ class HelloExtend_Protection_Global
     private function helloextend_post_purchase($leadToken, $store_id, $environment, $ajaxurl)
     {
         $cart_url = wc_get_cart_url();
+        // This replaces the ExtendWooCommerce object, so it must carry the nonce
+        // too: add-to-cart and the storefront logger both require it.
+        $nonce    = wp_create_nonce('helloextend_add_to_cart');
         wp_enqueue_script('helloextend_global_post_purchase_script');
-        wp_localize_script('helloextend_global_post_purchase_script', 'ExtendWooCommerce', compact('store_id', 'leadToken', 'ajaxurl', 'environment', 'cart_url'));
+        wp_localize_script('helloextend_global_post_purchase_script', 'ExtendWooCommerce', compact('store_id', 'leadToken', 'ajaxurl', 'environment', 'cart_url', 'nonce'));
     }
 }

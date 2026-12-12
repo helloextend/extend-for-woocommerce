@@ -80,6 +80,7 @@
 
                     data: {
                         action: 'helloextend_logger_ajax_call',
+                        nonce: ExtendWooCommerce.nonce,
                         message: message,
                         method: method,
                     },

@@ -42,3 +42,32 @@ if (! defined('WP_UNINSTALL_PLUGIN') ) {
  * helloextend-protection.php.
  */
 delete_option('helloextend_product_protection_id');
+
+/*
+ * Remove everything else the plugin stored, above all the Extend API client
+ * IDs/secrets (in the general settings) and the cached OAuth access tokens, so
+ * no live credentials are left behind in the database or its backups.
+ */
+$helloextend_options = array(
+    'helloextend_protection_for_woocommerce_general_settings',
+    'helloextend_protection_for_woocommerce_product_protection_settings',
+    'helloextend_protection_for_woocommerce_shipping_protection_settings',
+    'helloextend_protection_for_woocommerce_catalog_sync_settings',
+    'helloextend_protection_for_woocommerce_ignored_categories',
+    'helloextend_live_token',
+    'helloextend_live_token_date',
+    'helloextend_sandbox_token',
+    'helloextend_sandbox_token_date',
+    'helloextend_error_log',
+    'helloextend_notice_log',
+    'helloextend_debug_log',
+    'helloextend_logger_new_logs',
+    'helloextend_logger_ab_show',
+    'helloextend_db_version',
+);
+
+foreach ($helloextend_options as $helloextend_option) {
+    delete_option($helloextend_option);
+}
+
+delete_transient('helloextend_blocks_wp_version_notice');
