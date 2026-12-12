@@ -180,6 +180,10 @@ class HelloExtend_Protection_Logger
 
     public static function helloextend_logger_delete_single()
     {
+        /* Only administrators may read or change the plugin logs... */
+        if (!current_user_can('manage_options')) {
+            wp_die('', '', 403);
+        }
 
         /* Check that the nonce is correct to avoid safety issues... */
         if (!isset( $_POST['nonce']) || !wp_verify_nonce( sanitize_text_field( wp_unslash ( $_POST['nonce'] ) ), 'helloextend_logger_nonce') ) {
@@ -243,6 +247,11 @@ class HelloExtend_Protection_Logger
 
     public static function helloextend_logger_delete_all()
     {
+        /* Only administrators may read or change the plugin logs... */
+        if (!current_user_can('manage_options')) {
+            wp_die('', '', 403);
+        }
+
         /* Check that the nonce is correct to avoid safety issues... */
         if (!isset( $_POST['nonce'] ) || !wp_verify_nonce( sanitize_text_field( wp_unslash ( $_POST['nonce'] ) ) , 'helloextend_logger_nonce') ) {
             exit('Wrong nonce - delete all');
@@ -434,6 +443,10 @@ class HelloExtend_Protection_Logger
 
     public static function helloextend_logger_filter_log()
     {
+        /* Only administrators may read or change the plugin logs... */
+        if (!current_user_can('manage_options')) {
+            wp_die('', '', 403);
+        }
 
         /*
         Check that the nonce is correct to avoid safety issues...
@@ -558,6 +571,15 @@ class HelloExtend_Protection_Logger
 
     public static function helloextend_logger_ab_toggle()
     {
+        /* Only administrators may read or change the plugin logs... */
+        if (!current_user_can('manage_options')) {
+            wp_die('', '', 403);
+        }
+
+        if (!isset($_POST['nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['nonce'])), 'helloextend_logger_nonce')) {
+            wp_die('', '', 403);
+        }
+
         $value  = isset($_POST['update']) ? sanitize_text_field( wp_unslash( $_POST['update'] ) ) : null;
         $update = update_option('helloextend_logger_ab_show', $value);
         die();
@@ -585,6 +607,15 @@ class HelloExtend_Protection_Logger
 
     public static function helloextend_logger_ajax_call()
     {
+        /*
+         * Storefront scripts log through this endpoint, so it stays open to
+         * logged-out shoppers, but only with the nonce the storefront page hands
+         * out (ExtendWooCommerce.nonce) so other sites cannot write to the log.
+         */
+        if (!isset($_POST['nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['nonce'])), 'helloextend_add_to_cart')) {
+            wp_die('', '', 403);
+        }
+
 		self::helloextend_log_initialize();
 	    if (self::$settings['enable_helloextend_log'] == 0) {
 		    return;
@@ -605,16 +636,12 @@ class HelloExtend_Protection_Logger
 
 $helloextendProtectionLogger = new HelloExtend_Protection_Logger();
 
-add_action('wp_ajax_nopriv_helloextend_logger_delete_all', array( $helloextendProtectionLogger, 'helloextend_logger_delete_all' ));
 add_action('wp_ajax_helloextend_logger_delete_all', array( $helloextendProtectionLogger, 'helloextend_logger_delete_all' ));
 
-add_action('wp_ajax_nopriv_helloextend_logger_filter_log', array( $helloextendProtectionLogger, 'helloextend_logger_filter_log' ));
 add_action('wp_ajax_helloextend_logger_filter_log', array( $helloextendProtectionLogger, 'helloextend_logger_filter_log' ));
 
-add_action('wp_ajax_nopriv_helloextend_logger_ab_toggle', array( $helloextendProtectionLogger, 'helloextend_logger_ab_toggle' ));
 add_action('wp_ajax_helloextend_logger_ab_toggle', array( $helloextendProtectionLogger, 'helloextend_logger_ab_toggle' ));
 
-add_action('wp_ajax_nopriv_helloextend_logger_delete_single', array( $helloextendProtectionLogger, 'helloextend_logger_delete_single' ));
 add_action('wp_ajax_helloextend_logger_delete_single', array( $helloextendProtectionLogger, 'helloextend_logger_delete_single' ));
 
 add_action('wp_ajax_nopriv_helloextend_logger_ajax_call', array( $helloextendProtectionLogger, 'helloextend_logger_ajax_call' ), 10);

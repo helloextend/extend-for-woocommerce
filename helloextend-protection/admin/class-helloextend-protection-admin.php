@@ -89,7 +89,6 @@ class HelloExtend_Protection_Admin
         add_action('admin_enqueue_scripts', 'helloextend_protection_style');
 
         add_action('wp_ajax_helloextend_remove_ignored_category', array($this, 'helloextend_remove_ignored_category'), 10);
-        add_action('wp_ajax_nopriv_helloextend_remove_ignored_category', array($this, 'helloextend_remove_ignored_category'), 10);
 
         // add_action('admin_enqueue_scripts', 'helloextend_admin_enqueue_scripts');
 
@@ -177,6 +176,7 @@ class HelloExtend_Protection_Admin
         $js_path = plugin_dir_path(__FILE__) . 'js/helloextend-protection-remove-ignored-category.js';
         $js_file_version = file_exists($js_path) ? filemtime($js_path) : $this->version;
         wp_enqueue_script('helloextend_remove_ignored_category_script', plugin_dir_url(__FILE__) . 'js/helloextend-protection-remove-ignored-category.js', array('jquery'), $js_file_version, true);
+        wp_localize_script('helloextend_remove_ignored_category_script', 'HelloExtendIgnoredCategories', array('nonce' => wp_create_nonce('helloextend_remove_ignored_category')));
     }
 
     /**
@@ -689,6 +689,27 @@ class HelloExtend_Protection_Admin
         }
     }
 
+    /**
+     * Sanitize a submitted client secret, keeping the saved one when blank.
+     *
+     * The settings page never shows the saved secret, so a blank field means
+     * "unchanged", not "clear it".
+     *
+     * @param array  $input The submitted settings.
+     * @param string $key   The client secret key in the general settings.
+     * @return string
+     */
+    private function helloextend_sanitize_client_secret($input, $key)
+    {
+        $submitted = sanitize_text_field($input[$key]);
+        if ($submitted !== '') {
+            return $submitted;
+        }
+
+        $saved = (array) get_option('helloextend_protection_for_woocommerce_general_settings');
+        return isset($saved[$key]) ? (string) $saved[$key] : '';
+    }
+
     /* sanitize all the fields before saving */
 
     public function helloextend_protection_for_woocommerce_settings_sanitize($input)
@@ -785,7 +806,7 @@ class HelloExtend_Protection_Admin
         }
 
         if (isset($input['helloextend_sandbox_client_secret'])) {
-            $sanitary_values['helloextend_sandbox_client_secret'] = sanitize_text_field($input['helloextend_sandbox_client_secret']);
+            $sanitary_values['helloextend_sandbox_client_secret'] = $this->helloextend_sanitize_client_secret($input, 'helloextend_sandbox_client_secret');
         }
 
         if (isset($input['helloextend_live_store_id'])) {
@@ -797,7 +818,7 @@ class HelloExtend_Protection_Admin
         }
 
         if (isset($input['helloextend_live_client_secret'])) {
-            $sanitary_values['helloextend_live_client_secret'] = sanitize_text_field($input['helloextend_live_client_secret']);
+            $sanitary_values['helloextend_live_client_secret'] = $this->helloextend_sanitize_client_secret($input, 'helloextend_live_client_secret');
         }
 
         if (isset($input['helloextend_use_skus'])) {
@@ -1245,14 +1266,34 @@ class HelloExtend_Protection_Admin
         );
     }
 
+    /**
+     * Render a client secret field without the stored secret in the page.
+     *
+     * The saved secret is never sent back to the browser, so it cannot be read
+     * from the page source, by browser extensions or by script running in
+     * wp-admin. Leaving the field blank keeps the saved secret (see
+     * helloextend_protection_for_woocommerce_settings_sanitize()).
+     *
+     * @param string $env Either 'sandbox' or 'live'.
+     * @return void
+     */
+    private function helloextend_render_client_secret_field($env)
+    {
+        $key       = 'helloextend_' . $env . '_client_secret';
+        $has_saved = !empty($this->helloextend_protection_for_woocommerce_settings_general_options[$key]);
+
+        printf(
+            '<input class="regular-text" type="password" name="helloextend_protection_for_woocommerce_general_settings[%1$s]"
+                           id="helloextend%2$s_client_secret" value="" autocomplete="new-password" placeholder="%3$s">',
+            esc_attr($key),
+            esc_attr($env),
+            $has_saved ? esc_attr__('Saved. Leave blank to keep the current secret.', 'helloextend-protection') : ''
+        );
+    }
+
     public function helloextend_sandbox_client_secret_callback()
     {
-        printf(
-            '<input class="regular-text" type="password" name="helloextend_protection_for_woocommerce_general_settings[helloextend_sandbox_client_secret]" 
-                           id="helloextendsandbox_client_secret" value="%s">',
-            isset($this->helloextend_protection_for_woocommerce_settings_general_options['helloextend_sandbox_client_secret'])
-                ? esc_attr($this->helloextend_protection_for_woocommerce_settings_general_options['helloextend_sandbox_client_secret']) : ''
-        );
+        $this->helloextend_render_client_secret_field('sandbox');
 
         echo '<br><br>';
     }
@@ -1279,12 +1320,7 @@ class HelloExtend_Protection_Admin
 
     public function helloextend_live_client_secret_callback()
     {
-        printf(
-            '<input class="regular-text" type="password" name="helloextend_protection_for_woocommerce_general_settings[helloextend_live_client_secret]" 
-                           id="helloextendlive_client_secret" value="%s">',
-            isset($this->helloextend_protection_for_woocommerce_settings_general_options['helloextend_live_client_secret'])
-                ? esc_attr($this->helloextend_protection_for_woocommerce_settings_general_options['helloextend_live_client_secret']) : ''
-        );
+        $this->helloextend_render_client_secret_field('live');
     }
 
     public function enable_helloextend_debug_callback()
@@ -1393,6 +1429,14 @@ class HelloExtend_Protection_Admin
 
     function helloextend_remove_ignored_category()
     {
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(null, 403);
+        }
+
+        if (!isset($_POST['nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['nonce'])), 'helloextend_remove_ignored_category')) {
+            wp_send_json_error(null, 403);
+        }
+
         if (isset($_POST["categoryId"])) {
             $id_to_be_removed = sanitize_text_field(wp_unslash($_POST["categoryId"]));
         } else {

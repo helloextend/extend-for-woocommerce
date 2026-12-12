@@ -221,6 +221,7 @@ function helloextend_loggerAbToggle()
 
                         action: 'helloextend_logger_ab_toggle',
                         update: toggle_value,
+                        nonce: errorAjax.nonce,
 
                     },
                     success: function ( data, textStatus, XMLHttpRequest ) {

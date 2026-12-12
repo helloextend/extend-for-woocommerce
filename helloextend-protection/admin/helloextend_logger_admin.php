@@ -58,6 +58,7 @@ function helloextend_logger_log_table_scripts()
 
     'ajaxurl'  => admin_url('admin-ajax.php'),
     'deleting' => __('Deleting', 'helloextend-protection') . '...',
+    'nonce'    => wp_create_nonce('helloextend_logger_nonce'),
 
     );
 

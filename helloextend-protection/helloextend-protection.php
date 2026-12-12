@@ -16,7 +16,7 @@
  * Plugin Name:       Extend Protection For WooCommerce
  * Plugin URI:        https://docs.extend.com/docs/extend-protection-plugin-for-woocommerce
  * Description:       Extend Protection for Woocommerce. Allows WooCommerce merchants to offer product and shipping protection to their customers.
- * Version:           1.3.1
+ * Version:           1.3.2
  * Author:            Extend, Inc.
  * Author URI:        https://extend.com/
  * License:           GPL-2.0+
@@ -44,7 +44,7 @@ if (!defined('WPINC')) {
  * Start at version 1.0.0 and use SemVer - https://semver.org
  * Rename this for your plugin and update it as you release new versions.
  */
-define('HELLOEXTEND_PROTECTION_VERSION', '1.3.1');
+define('HELLOEXTEND_PROTECTION_VERSION', '1.3.2');
 define('HELLOEXTEND_PRODUCT_PROTECTION_SKU', 'helloextend-product-protection');
 define('HELLOEXTEND_SHIPPING_PROTECTION_SKU', 'helloextend-shipping-protection');
 
@@ -344,9 +344,6 @@ if (!function_exists('helloextend_write_log')) {
     }
 }
 
-
-/* local bypass of curl error ssl */
-add_filter('https_ssl_verify', '__return_false');
 
 function helloextend_product_protection_create()
 {
@@ -872,8 +869,6 @@ function helloextend_add_protection_contract($item_id, $item)
             $url         = 'https://customers.extend.com/en-US/warranty_terms';
         }
 
-        $token = HelloExtend_Protection_Global::helloextend_get_token();
-
         // Get product object
         if (method_exists($item, 'get_product')) {
             $product = $item->get_product();
@@ -884,10 +879,11 @@ function helloextend_add_protection_contract($item_id, $item)
 
                     foreach ($contracts as $product_covered => $contract_id) {
                         if ( isset( $helloextend_meta_data['covered_product_id'] ) && $helloextend_meta_data['covered_product_id'] == $product_covered ) {
+                            // Never put the store's API access token in this link: it would
+                            // leak through browser history, Referer headers and copied URLs.
                             $link = add_query_arg(
                                 array(
-                                    'contractId'  => rawurlencode( $contract_id ),
-                                    'accessToken' => rawurlencode( $token ),
+                                    'contractId' => rawurlencode( $contract_id ),
                                     ),
                                 $url
                                 );
