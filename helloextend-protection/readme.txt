@@ -5,7 +5,7 @@ Contributors: santiagoenciso33, jmbextend, alexsmithext, helloextend
 Tags: extend, protection, tracking
 Requires at least: 4.1
 Tested up to: 7.1
-Stable tag: 1.3.2
+Stable tag: 1.3.3
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -78,6 +78,9 @@ For more information on our terms of service and privacy policy, visit the links
 4. Extend's settings page in wp-admin.
 
 == Changelog ==
+= 1.3.3 2026-12-13 =
+* Security - the Extend API client secrets and cached access tokens are stored encrypted in the database, with a key derived from each environment's Store ID. Existing secrets are encrypted automatically on update. Changing a Store ID re-encrypts the saved secret, so it does not need to be re-entered
+
 = 1.3.2 2026-12-12 =
 * Security - outgoing HTTPS requests verify TLS certificates again. A global override had turned verification off for the whole site, including the request that sends the Extend API client ID and secret
 * Security - contract links on the admin order screen no longer carry the store's API access token
