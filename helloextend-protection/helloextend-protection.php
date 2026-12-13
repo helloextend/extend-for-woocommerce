@@ -16,7 +16,7 @@
  * Plugin Name:       Extend Protection For WooCommerce
  * Plugin URI:        https://docs.extend.com/docs/extend-protection-plugin-for-woocommerce
  * Description:       Extend Protection for Woocommerce. Allows WooCommerce merchants to offer product and shipping protection to their customers.
- * Version:           1.3.2
+ * Version:           1.3.3
  * Author:            Extend, Inc.
  * Author URI:        https://extend.com/
  * License:           GPL-2.0+
@@ -44,7 +44,7 @@ if (!defined('WPINC')) {
  * Start at version 1.0.0 and use SemVer - https://semver.org
  * Rename this for your plugin and update it as you release new versions.
  */
-define('HELLOEXTEND_PROTECTION_VERSION', '1.3.2');
+define('HELLOEXTEND_PROTECTION_VERSION', '1.3.3');
 define('HELLOEXTEND_PRODUCT_PROTECTION_SKU', 'helloextend-product-protection');
 define('HELLOEXTEND_SHIPPING_PROTECTION_SKU', 'helloextend-shipping-protection');
 
@@ -142,6 +142,38 @@ function helloextend_maybe_upgrade()
      * creation routines populate the cache when they create it.
      */
     helloextend_product_protection_id();
+
+    /*
+     * Migration (1.3.3): encrypt client secrets saved as plaintext by earlier
+     * versions, each with a key derived from its own environment's Store ID.
+     * encrypt() skips values that are already encrypted, so this is idempotent.
+     * Cached tokens are simply dropped; the next API call fetches a new one and
+     * stores it encrypted.
+     */
+    include_once HELLOEXTEND_PLUGIN_DIR . 'includes/class-helloextend-protection-crypto.php';
+    $general_settings = (array) get_option('helloextend_protection_for_woocommerce_general_settings', array());
+    $secrets_changed  = false;
+
+    foreach (array('live', 'sandbox') as $env) {
+        $secret_key = 'helloextend_' . $env . '_client_secret';
+        if (empty($general_settings[$secret_key]) || HelloExtend_Protection_Crypto::is_encrypted($general_settings[$secret_key])) {
+            continue;
+        }
+        $store_id = isset($general_settings['helloextend_' . $env . '_store_id']) ? $general_settings['helloextend_' . $env . '_store_id'] : '';
+        $general_settings[$secret_key] = HelloExtend_Protection_Crypto::encrypt($general_settings[$secret_key], $store_id);
+        $secrets_changed               = true;
+    }
+
+    if ($secrets_changed) {
+        update_option('helloextend_protection_for_woocommerce_general_settings', $general_settings);
+    }
+
+    foreach (array('live', 'sandbox') as $env) {
+        if (! HelloExtend_Protection_Crypto::is_encrypted(get_option('helloextend_' . $env . '_token', ''))) {
+            delete_option('helloextend_' . $env . '_token');
+            delete_option('helloextend_' . $env . '_token_date');
+        }
+    }
 
     // Record that migrations through the current code version have run.
     update_option('helloextend_db_version', HELLOEXTEND_PROTECTION_VERSION);

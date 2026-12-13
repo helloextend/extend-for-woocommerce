@@ -690,24 +690,72 @@ class HelloExtend_Protection_Admin
     }
 
     /**
-     * Sanitize a submitted client secret, keeping the saved one when blank.
+     * Sanitize a submitted client secret and encrypt it for storage.
      *
      * The settings page never shows the saved secret, so a blank field means
-     * "unchanged", not "clear it".
+     * "unchanged", not "clear it". The secret is encrypted with a key derived
+     * from the Store ID being saved for the same environment; if the Store ID
+     * changed and the secret was left blank, the saved secret is decrypted with
+     * the old Store ID and re-encrypted with the new one.
      *
-     * @param array  $input The submitted settings.
-     * @param string $key   The client secret key in the general settings.
+     * If the saved secret cannot be decrypted, it is kept as is and a settings
+     * error asks for it to be re-entered. When that happens together with a Store
+     * ID change, the change is rejected: $new_store_id is reset to the saved
+     * Store ID so the Store ID and the encrypted secret stay paired.
+     *
+     * @param array  $input        The submitted settings.
+     * @param string $env          Either 'sandbox' or 'live'.
+     * @param string $new_store_id The Store ID being saved for $env. Reset to the
+     *                             saved Store ID if the change is rejected.
      * @return string
      */
-    private function helloextend_sanitize_client_secret($input, $key)
+    private function helloextend_sanitize_client_secret($input, $env, &$new_store_id)
     {
+        $key       = 'helloextend_' . $env . '_client_secret';
         $submitted = sanitize_text_field($input[$key]);
+
+        // A new secret was typed in (or this is WordPress' second sanitize pass on
+        // first save, where the value is already encrypted; encrypt() leaves it be).
         if ($submitted !== '') {
-            return $submitted;
+            return HelloExtend_Protection_Crypto::encrypt($submitted, $new_store_id);
         }
 
-        $saved = (array) get_option('helloextend_protection_for_woocommerce_general_settings');
-        return isset($saved[$key]) ? (string) $saved[$key] : '';
+        $saved        = (array) get_option('helloextend_protection_for_woocommerce_general_settings');
+        $saved_secret = isset($saved[$key]) ? (string) $saved[$key] : '';
+        $old_store_id = isset($saved['helloextend_' . $env . '_store_id']) ? (string) $saved['helloextend_' . $env . '_store_id'] : '';
+
+        $plain = HelloExtend_Protection_Crypto::decrypt($saved_secret, $old_store_id);
+        if ($plain === false) {
+            $env_label = $env === 'live' ? __('live', 'helloextend-protection') : __('sandbox', 'helloextend-protection');
+
+            if ($new_store_id !== $old_store_id) {
+                // Keep the previous Store ID with the secret it was saved with.
+                $new_store_id = $old_store_id;
+                add_settings_error(
+                    'helloextend_protection_for_woocommerce_general_settings',
+                    'helloextend_' . $env . '_store_id_rejected',
+                    sprintf(
+                        /* translators: %s: environment, "live" or "sandbox". */
+                        __('The %s Store ID was not changed: the saved client secret could not be decrypted. Enter the client secret again together with the new Store ID.', 'helloextend-protection'),
+                        $env_label
+                    )
+                );
+            } else {
+                add_settings_error(
+                    'helloextend_protection_for_woocommerce_general_settings',
+                    'helloextend_' . $env . '_client_secret_unreadable',
+                    sprintf(
+                        /* translators: %s: environment, "live" or "sandbox". */
+                        __('The saved %s client secret could not be decrypted. Enter the client secret again.', 'helloextend-protection'),
+                        $env_label
+                    )
+                );
+            }
+
+            return $saved_secret;
+        }
+
+        return HelloExtend_Protection_Crypto::encrypt($plain, $new_store_id);
     }
 
     /* sanitize all the fields before saving */
@@ -806,7 +854,14 @@ class HelloExtend_Protection_Admin
         }
 
         if (isset($input['helloextend_sandbox_client_secret'])) {
-            $sanitary_values['helloextend_sandbox_client_secret'] = $this->helloextend_sanitize_client_secret($input, 'helloextend_sandbox_client_secret');
+            $store_id = isset($sanitary_values['helloextend_sandbox_store_id']) ? $sanitary_values['helloextend_sandbox_store_id'] : '';
+
+            $sanitary_values['helloextend_sandbox_client_secret'] = $this->helloextend_sanitize_client_secret($input, 'sandbox', $store_id);
+
+            // The sanitizer resets $store_id when it rejects a Store ID change.
+            if (isset($sanitary_values['helloextend_sandbox_store_id'])) {
+                $sanitary_values['helloextend_sandbox_store_id'] = $store_id;
+            }
         }
 
         if (isset($input['helloextend_live_store_id'])) {
@@ -818,7 +873,14 @@ class HelloExtend_Protection_Admin
         }
 
         if (isset($input['helloextend_live_client_secret'])) {
-            $sanitary_values['helloextend_live_client_secret'] = $this->helloextend_sanitize_client_secret($input, 'helloextend_live_client_secret');
+            $store_id = isset($sanitary_values['helloextend_live_store_id']) ? $sanitary_values['helloextend_live_store_id'] : '';
+
+            $sanitary_values['helloextend_live_client_secret'] = $this->helloextend_sanitize_client_secret($input, 'live', $store_id);
+
+            // The sanitizer resets $store_id when it rejects a Store ID change.
+            if (isset($sanitary_values['helloextend_live_store_id'])) {
+                $sanitary_values['helloextend_live_store_id'] = $store_id;
+            }
         }
 
         if (isset($input['helloextend_use_skus'])) {

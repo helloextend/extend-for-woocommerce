@@ -15,6 +15,8 @@ if (! defined('ABSPATH') ) {
     exit;
 }
 
+require_once __DIR__ . '/class-helloextend-protection-crypto.php';
+
 class HelloExtend_Protection_Global
 {
 
@@ -267,35 +269,20 @@ class HelloExtend_Protection_Global
 
             $settings['api_host'] = 'https://api.helloextend.com';
 
-            $settings['client_secret'] = array_key_exists('helloextend_live_client_secret', $helloextend_protection_general_settings)
-                ? $helloextend_protection_general_settings['helloextend_live_client_secret'] : '';
-
-            // Client ID
+            // Client ID. The client secret and access token are deliberately not
+            // part of the shared settings; only helloextend_get_token() reads them.
             $settings['client_id'] = array_key_exists('helloextend_live_client_id', $helloextend_protection_general_settings)
                 ? $helloextend_protection_general_settings['helloextend_live_client_id'] : '';
-
-            // Create token variable
-            $settings['token'] = get_option('helloextend_live_token') ? get_option('helloextend_live_token') : '';
-
-            // Create token date variable
-            $settings['token_date'] = get_option('helloextend_live_token_date') ? get_option('helloextend_live_token_date') : '';
         } else {
             $settings['store_id'] = array_key_exists('helloextend_sandbox_store_id', $helloextend_protection_general_settings)
                 ? $helloextend_protection_general_settings['helloextend_sandbox_store_id'] : '';
 
             $settings['api_host'] = 'https://api-demo.helloextend.com';
 
-            $settings['client_secret'] = array_key_exists('helloextend_sandbox_client_secret', $helloextend_protection_general_settings)
-                ? $helloextend_protection_general_settings['helloextend_sandbox_client_secret'] : '';
-
+            // Client ID. The client secret and access token are deliberately not
+            // part of the shared settings; only helloextend_get_token() reads them.
             $settings['client_id'] = array_key_exists('helloextend_sandbox_client_id', $helloextend_protection_general_settings)
                 ? $helloextend_protection_general_settings['helloextend_sandbox_client_id'] : '';
-
-            // Create token variable
-            $settings['token'] = get_option('helloextend_sandbox_token') ? get_option('helloextend_sandbox_token') : '';
-
-            // Create token date variable
-            $settings['token_date'] = get_option('helloextend_sandbox_token_date') ? get_option('helloextend_sandbox_token_date') : '';
         }
 
         $settings['sdk_url']             = 'https://sdk.helloextend.com/extend-sdk-client/v1/extend-sdk-client.min.js';
@@ -633,61 +620,75 @@ class HelloExtend_Protection_Global
      * Get Oauth 2 token using Client ID and Client Secret
      * If token timestamp is over 3 hours, generate a new token
      *
+     * The client secret and the cached token are stored encrypted with a key
+     * derived from the environment's Store ID (see HelloExtend_Protection_Crypto)
+     * and are only decrypted here, never placed in the shared settings array.
+     *
      * @since 1.0.0
      */
     public static function helloextend_get_token()
     {
         $settings = self::helloextend_get_settings();
-        $client_id      = $settings['client_id'];
-        $client_secret  = $settings['client_secret'];
-        $token          = $settings['token'];
-        $time           = $settings['token_date'];
+        $env      = $settings['helloextend_environment'] == 'live' ? 'live' : 'sandbox';
+        $store_id = $settings['store_id'];
+        $general  = (array) get_option('helloextend_protection_for_woocommerce_general_settings');
+
+        // A cached token that no longer decrypts (e.g. the Store ID changed) is
+        // treated as missing, so a fresh one is requested below.
+        $token = HelloExtend_Protection_Crypto::decrypt(get_option('helloextend_' . $env . '_token', ''), $store_id);
+        $time  = get_option('helloextend_' . $env . '_token_date');
 
         if ($token && ($time && (time() - $time  < 10800))) {
             return $token;
-        } else {
-            $url = $settings['api_host'] . '/auth/oauth/token';
-            $args = array(
-                'body'    => json_encode(
-                    array(
-                        'grant_type'    => 'client_credentials',
-                        'client_id'     => $client_id,
-                        'client_secret' => $client_secret,
-                        'client_assertion' => 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
-                    )
-                ),
-                'headers' => array(
-                    'Content-Type' => 'application/json',
-                    'Accept'       => 'application/json; version=latest'
-                ),
-                'timeout' => 15,
-            );
-
-            $response = wp_remote_post($url, $args);
-
-            if (is_wp_error($response)) {
-                HelloExtend_Protection_Logger::helloextend_log_error('Error retrieving token: ' . $response->get_error_message());
-                $token = null;
-            } else {
-                $response = json_decode($response['body']);
-
-                if ($response->access_token) {
-                    // switch settings environments
-                    if ($settings['helloextend_environment'] == 'live') {
-                        update_option('helloextend_live_token', $response->access_token);
-                        update_option('helloextend_live_token_date', time());
-                        $token = $response->access_token;
-                    } else {
-                        update_option('helloextend_sandbox_token', $response->access_token);
-                        update_option('helloextend_sandbox_token_date', time());
-                        $token = $response->access_token;
-                    }
-                } else {
-                    $token = null;
-                }
-            }
         }
-        return $token;
+
+        $client_secret = HelloExtend_Protection_Crypto::decrypt(
+            isset($general['helloextend_' . $env . '_client_secret']) ? $general['helloextend_' . $env . '_client_secret'] : '',
+            $store_id
+        );
+
+        if ($client_secret === false) {
+            HelloExtend_Protection_Logger::helloextend_log_error(
+                'Error retrieving token: the saved ' . $env . ' client secret could not be decrypted. '
+                . 'Re-enter the client secret in Extend > Settings > General.'
+            );
+            return null;
+        }
+
+        $url = $settings['api_host'] . '/auth/oauth/token';
+        $args = array(
+            'body'    => json_encode(
+                array(
+                    'grant_type'    => 'client_credentials',
+                    'client_id'     => $settings['client_id'],
+                    'client_secret' => $client_secret,
+                    'client_assertion' => 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+                )
+            ),
+            'headers' => array(
+                'Content-Type' => 'application/json',
+                'Accept'       => 'application/json; version=latest'
+            ),
+            'timeout' => 15,
+        );
+
+        $response = wp_remote_post($url, $args);
+
+        if (is_wp_error($response)) {
+            HelloExtend_Protection_Logger::helloextend_log_error('Error retrieving token: ' . $response->get_error_message());
+            return null;
+        }
+
+        $response = json_decode($response['body']);
+
+        if (empty($response->access_token)) {
+            return null;
+        }
+
+        update_option('helloextend_' . $env . '_token', HelloExtend_Protection_Crypto::encrypt($response->access_token, $store_id));
+        update_option('helloextend_' . $env . '_token_date', time());
+
+        return $response->access_token;
     }
 
         /**
