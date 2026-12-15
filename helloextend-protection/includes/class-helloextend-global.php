@@ -591,16 +591,25 @@ class HelloExtend_Protection_Global
      * repriced and the shopper is told, which also stops the checkout so the
      * customer pays the price they saw.
      *
+     * Extend is only asked on a checkout submission, and then without the
+     * cross-request cache, so a retry that reuses an order (whose lines
+     * WooCommerce does not rebuild) still gets a fresh answer before payment.
+     * Ordinary cart views trust the price Extend confirmed at add-to-cart,
+     * which is kept in the server-side session: calling Extend on every view
+     * would cost a request per page load. Lines without a confirmed price are
+     * removed by update_price() whenever totals run.
+     *
      * Lead plans are checked against the lead's total across all its lines.
-     * On a checkout submission the response cache is skipped, so a retry that
-     * reuses an order (whose lines WooCommerce does not rebuild) still gets a
-     * fresh answer from Extend before payment.
      *
      * @return void
      */
     public function revalidate_cart_plans()
     {
         if (!function_exists('WC') || !WC()->cart instanceof WC_Cart) {
+            return;
+        }
+
+        if (!self::$is_checkout_submission) {
             return;
         }
 
@@ -623,7 +632,7 @@ class HelloExtend_Protection_Global
             $plan = HelloExtend_Protection_Plan_Pricing::resolve(
                 HelloExtend_Protection_Plan_Pricing::recheck_request($cart_item),
                 self::check_quantity_for_line($contents, $cart_item),
-                self::$is_checkout_submission
+                true
             );
 
             if (is_wp_error($plan)) {

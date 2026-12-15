@@ -33,8 +33,10 @@ class HelloExtend_Protection_Plan_Pricing
     const VERIFIED_KEY = 'helloextend_verified';
 
     /**
-     * How long a successful Extend response is reused, in seconds. Keeps cart
-     * page loads from calling Extend on every request; order creation always
+     * How long a successful Extend response is reused across requests, in
+     * seconds. Only used with a persistent object cache (Redis, Memcached):
+     * without one, transients are rows in wp_options, and the plugin does not
+     * write a database row per shopper or per add-to-cart. Checkout always
      * asks Extend again.
      */
     const CACHE_TTL = 600;
@@ -494,24 +496,40 @@ class HelloExtend_Protection_Plan_Pricing
 
     /**
      * GET, or POST when a body is given, a JSON document from Extend through
-     * the same cache rules as get_json(). The cache is keyed by URL and body.
+     * the same cache rules as get_json().
+     *
+     * Two cache layers:
+     * - an in-memory memo for the current request, always on;
+     * - a transient across requests, only with a persistent object cache, so
+     *   no Extend response is ever written to wp_options.
+     *
+     * The shopper's IP is sent as X-Extend-Client-IP (see shopper_ip()), so
+     * Extend applies the shopper's location and A/B group, not the store
+     * server's. Answers can differ by IP, so the cross-request key includes a
+     * hash of it.
      *
      * @param string     $url     Request URL.
      * @param array      $headers Extra headers.
-     * @param bool       $fresh   Skip the transient cache.
+     * @param bool       $fresh   Skip the cross-request cache.
      * @param array|null $body    JSON body for a POST.
      * @return array|WP_Error
      */
     public static function fetch_json($url, $headers, $fresh, $body = null)
     {
+        $ip = self::shopper_ip();
+        if ($ip !== null) {
+            $headers['X-Extend-Client-IP'] = $ip;
+        }
+
         $memo_key  = $body === null ? $url : $url . '|' . wp_json_encode($body);
-        $cache_key = 'helloextend_offer_' . md5($memo_key);
+        $cache_key = 'helloextend_offer_' . md5($memo_key . '|' . (string) $ip);
+        $use_cache = function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache();
 
         if (isset(self::$memo[$memo_key]) && (!$fresh || self::$memo[$memo_key]['fresh'])) {
             return self::$memo[$memo_key]['result'];
         }
 
-        if (!$fresh) {
+        if (!$fresh && $use_cache) {
             $cached = get_transient($cache_key);
             if (is_array($cached)) {
                 self::$memo[$memo_key] = array('result' => $cached, 'fresh' => false);
@@ -521,15 +539,53 @@ class HelloExtend_Protection_Plan_Pricing
 
         $result = self::request_json($url, $headers, $body);
 
-        if (is_array($result)) {
-            set_transient($cache_key, $result, self::CACHE_TTL);
-        } elseif (in_array($result->get_error_code(), array('helloextend_not_found', 'helloextend_plan_not_offered'), true)) {
-            delete_transient($cache_key);
+        if ($use_cache) {
+            if (is_array($result)) {
+                // Extend echoes the client IP on quotes; don't keep it.
+                $stored = $result;
+                unset($stored['requestSource']);
+                set_transient($cache_key, $stored, self::CACHE_TTL);
+            } elseif (in_array($result->get_error_code(), array('helloextend_not_found', 'helloextend_plan_not_offered'), true)) {
+                delete_transient($cache_key);
+            }
         }
 
         self::$memo[$memo_key] = array('result' => $result, 'fresh' => true);
 
         return $result;
+    }
+
+    /**
+     * The shopper's public IP address, or null when there isn't a usable one.
+     *
+     * Uses REMOTE_ADDR, the address the connection actually came from. The
+     * X-Real-IP / X-Forwarded-For headers are set by the client unless a proxy
+     * in front of the site replaces them, so a shopper could pick their
+     * location (and with it their offers or A/B group). Sites behind a trusted
+     * proxy or CDN can opt in to WooCommerce's header-aware lookup with the
+     * helloextend_trust_proxy_ip_headers filter.
+     *
+     * Private, loopback and reserved addresses (local and staging setups) are
+     * not sent, so Extend falls back to its default location.
+     *
+     * @return string|null
+     */
+    public static function shopper_ip()
+    {
+        $trust_proxy = function_exists('apply_filters') ? apply_filters('helloextend_trust_proxy_ip_headers', false) : false;
+
+        if ($trust_proxy && class_exists('WC_Geolocation')) {
+            $ip = WC_Geolocation::get_ip_address();
+        } else {
+            $ip = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
+        }
+
+        // FILTER_FLAG_GLOBAL_RANGE (PHP 8.2+) also excludes documentation and
+        // other non-global ranges; PHP 7.4-8.1 fall back to private/reserved.
+        $flags = defined('FILTER_FLAG_GLOBAL_RANGE') ? FILTER_FLAG_GLOBAL_RANGE : (FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+        $valid = filter_var($ip, FILTER_VALIDATE_IP, $flags);
+
+        return $valid === false ? null : $valid;
     }
 
     /**

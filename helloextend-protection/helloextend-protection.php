@@ -318,6 +318,17 @@ function helloextend_render_documentation_page()
             <div>
                <img src="' . esc_url(HELLOEXTEND_PLUGIN_URL . '/images/woocommerce_hooks.jpg') . '" >
             </div>
+        </div>
+        <div>
+            <h3><a href="#" id="shopper_location_proxy">2 - Shopper Location Behind a Proxy or CDN</a></h3>
+            <div>
+                <p>Extend uses the shopper\'s IP address to show the offers and prices for their location. The plugin sends Extend the address the connection came from, because forwarded-IP headers such as <code>X-Forwarded-For</code> can be set by anyone unless a proxy in front of your site replaces them.</p>
+                <p>If your site is behind a proxy or CDN, every connection comes from the proxy, so Extend sees the proxy\'s location instead of the shopper\'s.</p>
+                <p>If your proxy or CDN puts the shopper\'s IP in <code>X-Real-IP</code> or <code>X-Forwarded-For</code> and removes any value the visitor sent, add this to a small plugin or your theme\'s <code>functions.php</code>:</p>
+                <pre><code>' . esc_html("add_filter( 'helloextend_trust_proxy_ip_headers', '__return_true' );") . '</code></pre>
+                <p><strong>Only enable it when those headers come from your own proxy.</strong> Otherwise a shopper could choose which location\'s offers they get.</p>
+            </div>
+        </div>
     </div>';
 }
 

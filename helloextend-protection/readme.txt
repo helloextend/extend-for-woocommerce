@@ -66,6 +66,8 @@ Extend Protection For WooCommerce relies on the Extend API to send and receive c
 
 The plugin sends order information to the Extend API when the action `woocommerce_checkout_order_processed` is triggered, and when an order reaches one of the fulfillment order statuses configured in the plugin settings (Completed by default, via `woocommerce_order_status_{status}`), to create a contract and send the customer an email with the contract details.
 
+When a shopper adds a protection plan, opts in to shipping protection, changes a cart that has shipping protection, or submits the checkout, the plugin asks the Extend API for the current price. These requests send the Extend store ID, product, plan and cart details, the lead token for post-purchase offers, and the shopper's IP address, so Extend can show the offers and prices for the shopper's location.
+
 For more information on our terms of service and privacy policy, visit the links below:
 - https://www.extend.com/terms
 - https://www.extend.com/privacy

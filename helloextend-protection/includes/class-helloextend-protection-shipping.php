@@ -383,7 +383,8 @@ class HelloExtend_Protection_Shipping
      *
      * On a checkout submission Extend is asked afresh, so a retry that reuses
      * an order still gets a current price. A changed premium is applied and
-     * stops the checkout once, so the shopper sees it before paying.
+     * stops the checkout once, so the shopper sees it before paying. On other
+     * views Extend is only asked if the cart's items changed since the quote.
      *
      * @return void
      */
