@@ -500,6 +500,16 @@ class HelloExtend_Protection_Global
     }
 
     /**
+     * Whether this request is a checkout submission (legacy or Store API).
+     *
+     * @return bool
+     */
+    public static function is_checkout_submission()
+    {
+        return self::$is_checkout_submission;
+    }
+
+    /**
      * Flag a legacy checkout submission.
      *
      * @return void

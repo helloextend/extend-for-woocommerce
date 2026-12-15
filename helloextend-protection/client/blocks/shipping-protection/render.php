@@ -36,37 +36,10 @@ if ( ! isset( $cart_items ) || $cart_items == null ) {
     return $content;
 }
 
-$items      = array_values(
-    array_filter(
-        array_map(function($item) {
-            /** @var WC_Product */
-            $product = $item['data'];
+// Same builder the server quotes with (HelloExtend_Protection_SP_Pricing),
+// so the offer shown is priced from the items the server charges for.
+$items = HelloExtend_Protection_SP_Pricing::build_items(WC()->cart);
 
-            if ( !$product->is_virtual() ) {
-                $referenceId = $product->get_id();
-                $categories = get_the_terms($item['product_id'], 'product_cat');
-                $category    = HelloExtend_Protection_Global::helloextend_get_first_valid_category(is_wp_error($categories) ? [] : (array) $categories);
-
-                return [
-                    'referenceId'   => $referenceId,
-                    'quantity'      => $item['quantity'],
-                    'category'      => $category,
-                    'purchasePrice' => (int) floatval($product->get_price() * 100),
-                    'productName'   => $product->get_name()
-                ];
-            }
-        }, $cart_items)
-    )
-);
-
-/*
- * JSON_HEX_AMP escapes every ampersand in the JSON, so nothing that looks
- * like an HTML entity can survive into the attribute. esc_attr() does not
- * double-encode, so without it a product name containing the literal text
- * "&quot;" reaches the browser as an entity, decodes to a bare quote and
- * breaks the JSON — leaving jQuery's .data() to hand the offer a string
- * instead of the item array.
- */
 ?>
 <div <?php echo get_block_wrapper_attributes(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Core escapes the attribute string it returns. ?>
 data-block-name="helloextend/shipping-protection">

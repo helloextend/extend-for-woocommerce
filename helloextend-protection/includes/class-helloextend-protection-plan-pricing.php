@@ -489,21 +489,37 @@ class HelloExtend_Protection_Plan_Pricing
      */
     private static function get_json($url, $headers, $fresh)
     {
-        $cache_key = 'helloextend_offer_' . md5($url);
+        return self::fetch_json($url, $headers, $fresh);
+    }
 
-        if (isset(self::$memo[$url]) && (!$fresh || self::$memo[$url]['fresh'])) {
-            return self::$memo[$url]['result'];
+    /**
+     * GET, or POST when a body is given, a JSON document from Extend through
+     * the same cache rules as get_json(). The cache is keyed by URL and body.
+     *
+     * @param string     $url     Request URL.
+     * @param array      $headers Extra headers.
+     * @param bool       $fresh   Skip the transient cache.
+     * @param array|null $body    JSON body for a POST.
+     * @return array|WP_Error
+     */
+    public static function fetch_json($url, $headers, $fresh, $body = null)
+    {
+        $memo_key  = $body === null ? $url : $url . '|' . wp_json_encode($body);
+        $cache_key = 'helloextend_offer_' . md5($memo_key);
+
+        if (isset(self::$memo[$memo_key]) && (!$fresh || self::$memo[$memo_key]['fresh'])) {
+            return self::$memo[$memo_key]['result'];
         }
 
         if (!$fresh) {
             $cached = get_transient($cache_key);
             if (is_array($cached)) {
-                self::$memo[$url] = array('result' => $cached, 'fresh' => false);
+                self::$memo[$memo_key] = array('result' => $cached, 'fresh' => false);
                 return $cached;
             }
         }
 
-        $result = self::request_json($url, $headers);
+        $result = self::request_json($url, $headers, $body);
 
         if (is_array($result)) {
             set_transient($cache_key, $result, self::CACHE_TTL);
@@ -511,7 +527,7 @@ class HelloExtend_Protection_Plan_Pricing
             delete_transient($cache_key);
         }
 
-        self::$memo[$url] = array('result' => $result, 'fresh' => true);
+        self::$memo[$memo_key] = array('result' => $result, 'fresh' => true);
 
         return $result;
     }
@@ -519,25 +535,30 @@ class HelloExtend_Protection_Plan_Pricing
     /**
      * Perform the GET and classify the answer.
      *
-     * @param string $url     Request URL.
-     * @param array  $headers Extra headers.
+     * @param string     $url     Request URL.
+     * @param array      $headers Extra headers.
+     * @param array|null $body    JSON body; when given the request is a POST.
      * @return array|WP_Error
      */
-    private static function request_json($url, $headers)
+    private static function request_json($url, $headers, $body = null)
     {
-        $response = wp_remote_get(
-            $url,
-            array(
-                'headers' => array_merge(
-                    array(
-                        'Content-Type' => 'application/json',
-                        'Accept'       => 'application/json; version=latest',
-                    ),
-                    $headers
+        $args = array(
+            'headers' => array_merge(
+                array(
+                    'Content-Type' => 'application/json',
+                    'Accept'       => 'application/json; version=latest',
                 ),
-                'timeout' => 10,
-            )
+                $headers
+            ),
+            'timeout' => 10,
         );
+
+        if ($body === null) {
+            $response = wp_remote_get($url, $args);
+        } else {
+            $args['body'] = wp_json_encode($body);
+            $response     = wp_remote_post($url, $args);
+        }
 
         if (is_wp_error($response)) {
             HelloExtend_Protection_Logger::helloextend_log_error('Plan pricing: Extend request failed: ' . $response->get_error_message());
