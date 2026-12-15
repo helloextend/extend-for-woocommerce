@@ -349,7 +349,7 @@ class HelloExtend_Protection_Global
             wp_die();
         }
 
-        $cart_item_data = self::build_cart_item_data($plan, $raw_data, $quantity);
+        $cart_item_data = self::build_cart_item_data($plan, $quantity);
 
         // Flag the orphan-warranty normalizer off while we add the warranty by
         // itself; the covered product is added in a separate follow-up request,
@@ -371,18 +371,20 @@ class HelloExtend_Protection_Global
      * Build the cart item data for a verified plan.
      *
      * extendData keeps the keys the rest of the plugin (and its JS) reads, but
-     * every value that matters is the server's. The browser's term/title are
-     * used for display only when Extend did not return one.
+     * every value in it is the server's: price, term and title all belong to
+     * the plan Extend returned for this planId. Nothing the browser sent besides
+     * the identifiers is kept, so a label can never describe a different plan
+     * than the one priced. When Extend omits a term or title, they are left
+     * blank rather than taken from the request.
      *
      * @param array $plan     Verified plan from HelloExtend_Protection_Plan_Pricing::resolve().
-     * @param array $raw_data Sanitized browser extendData (display fallbacks only).
      * @param int   $quantity Plan quantity.
      * @return array
      */
-    private static function build_cart_item_data($plan, $raw_data, $quantity)
+    private static function build_cart_item_data($plan, $quantity)
     {
-        $term  = $plan['term'] !== null ? $plan['term'] : (isset($raw_data['term']) ? absint($raw_data['term']) : '');
-        $title = $plan['title'] !== '' ? $plan['title'] : (isset($raw_data['title']) ? $raw_data['title'] : 'Extend Protection Plan');
+        $term  = $plan['term'] !== null ? $plan['term'] : '';
+        $title = $plan['title'] !== '' ? $plan['title'] : 'Extend Protection Plan';
 
         $extend_data = array(
             'planId'             => $plan['planId'],
@@ -407,6 +409,7 @@ class HelloExtend_Protection_Global
                 'planId'             => $plan['planId'],
                 'covered_product_id' => $plan['covered_product_id'],
                 'price'              => $plan['price'],
+                'term'               => $term,
                 'leadToken'          => $plan['leadToken'],
                 'leadQuantity'       => $plan['leadQuantity'],
             ),
@@ -684,8 +687,8 @@ class HelloExtend_Protection_Global
     {
 
         if (isset($cart_item['extendData']) && !empty($cart_item['extendData'])) {
-            $term = $cart_item['extendData']['term'];
-            return "Extend Protection Plan - {$term} Months";
+            $term = isset($cart_item['extendData']['term']) ? absint($cart_item['extendData']['term']) : 0;
+            return $term ? "Extend Protection Plan - {$term} Months" : 'Extend Protection Plan';
         }
 
         return $name;
@@ -766,7 +769,9 @@ class HelloExtend_Protection_Global
             $covered_title = $covered->get_name();
 
             $item->add_meta_data('Warranty', $title);
-            $item->add_meta_data('Warranty Term', $term . ' Months');
+            if (absint($term)) {
+                $item->add_meta_data('Warranty Term', absint($term) . ' Months');
+            }
             $item->add_meta_data('Plan Id', $sku);
             $item->add_meta_data('Covered Product', $covered_title);
             if (isset($cart_item['extendData']['leadToken'])) {
@@ -832,10 +837,12 @@ class HelloExtend_Protection_Global
                 'key'   => 'Product',
                 'value' => $covered_title,
             ];
-            $data[]        = [
-                'key'   => 'Term',
-                'value' => $term . ' Months',
-            ];
+            if (absint($term)) {
+                $data[] = [
+                    'key'   => 'Term',
+                    'value' => absint($term) . ' Months',
+                ];
+            }
         }
 
         return $data;
