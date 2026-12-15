@@ -160,6 +160,24 @@ class HelloExtend_Protection_Orders
 	    return (int) round((float) $item_price * 100);
     }
 
+    /**
+     * The offerPlanId stored with a plan line, if it is well formed.
+     *
+     * Plans added since server-side pricing store the offerPlanId from the
+     * server's own offer. Orders placed before that stored whatever the
+     * browser sent, so anything not shaped like an offer plan id is dropped
+     * rather than sent to Extend.
+     *
+     * @param array $helloextend_meta The line's _helloextend_data meta.
+     * @return string|null
+     */
+    private function get_offer_plan_id($helloextend_meta)
+    {
+        $offer_plan_id = isset($helloextend_meta['offerPlanId']) && is_string($helloextend_meta['offerPlanId']) ? $helloextend_meta['offerPlanId'] : '';
+
+        return preg_match('/^ERN:OFP:[A-Za-z0-9\-]{1,64}$/', $offer_plan_id) ? $offer_plan_id : null;
+    }
+
     private function get_purchased_leads($order)
     {
         $lead_line_items = array();
@@ -167,7 +185,7 @@ class HelloExtend_Protection_Orders
             if ($this->is_item_helloextend_lead($item)) {
                 $helloextend_meta = $item->get_meta('_helloextend_data');
 
-                $lead_line_items[] = array(
+                $lead_line_item = array(
                     'leadToken'             => $helloextend_meta['leadToken'],
                     'lineItemTransactionId' => self::TRANSACTION_STORE_PREFIX . $this->settings['store_id'] . self::TRANSACTION_ORDER_PREFIX . $order->get_id() . self::TRANSACTION_PRODUCT_PREFIX . $helloextend_meta['covered_product_id'] . self::TRANSACTION_OLI_PREFIX . $item->get_id(),
                     'plan'                  => array(
@@ -176,6 +194,15 @@ class HelloExtend_Protection_Orders
                                             ),
                     'quantity'              => $item->get_quantity()
                     );
+
+                // The offer the plan was sold from, on the line next to plan
+                // (Orders API lineItem.offerPlanId).
+                $offer_plan_id = $this->get_offer_plan_id($helloextend_meta);
+                if ($offer_plan_id !== null) {
+                    $lead_line_item['offerPlanId'] = $offer_plan_id;
+                }
+
+                $lead_line_items[] = $lead_line_item;
             }
         }
 
@@ -203,7 +230,8 @@ class HelloExtend_Protection_Orders
                 $helloextend_plans[] = array(
                     'id'                 => $helloextend_meta_data['planId'],
                     'purchasePrice'      => $helloextend_meta_data['price'],
-                    'covered_product_id' => $helloextend_meta_data['covered_product_id']
+                    'covered_product_id' => $helloextend_meta_data['covered_product_id'],
+                    'offer_plan_id'      => $this->get_offer_plan_id($helloextend_meta_data),
                 );
             }
         }
@@ -257,7 +285,15 @@ class HelloExtend_Protection_Orders
 
                 // if $plan is not empty, add the plan to the current line item
                 if (!empty($plan)) {
+                    // offerPlanId belongs on the line, not inside plan
+                    // (Orders API lineItem.offerPlanId).
+                    $offer_plan_id = $plan['offer_plan_id'];
+                    unset($plan['offer_plan_id']);
+
                     $helloextend_line_item['plan'] = $plan;
+                    if ($offer_plan_id !== null) {
+                        $helloextend_line_item['offerPlanId'] = $offer_plan_id;
+                    }
                 }
 
                 $helloextend_line_items[] = $helloextend_line_item;
