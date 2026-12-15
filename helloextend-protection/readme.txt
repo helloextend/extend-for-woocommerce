@@ -5,7 +5,7 @@ Contributors: santiagoenciso33, jmbextend, alexsmithext, helloextend
 Tags: extend, protection, tracking
 Requires at least: 4.1
 Tested up to: 7.1
-Stable tag: 1.3.3
+Stable tag: 1.4.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -66,6 +66,8 @@ Extend Protection For WooCommerce relies on the Extend API to send and receive c
 
 The plugin sends order information to the Extend API when the action `woocommerce_checkout_order_processed` is triggered, and when an order reaches one of the fulfillment order statuses configured in the plugin settings (Completed by default, via `woocommerce_order_status_{status}`), to create a contract and send the customer an email with the contract details.
 
+When a shopper adds a protection plan, opts in to shipping protection, changes a cart that has shipping protection, or submits the checkout, the plugin asks the Extend API for the current price. These requests send the Extend store ID, product, plan and cart details, the lead token for post-purchase offers, and the shopper's IP address, so Extend can show the offers and prices for the shopper's location.
+
 For more information on our terms of service and privacy policy, visit the links below:
 - https://www.extend.com/terms
 - https://www.extend.com/privacy
@@ -78,6 +80,15 @@ For more information on our terms of service and privacy policy, visit the links
 4. Extend's settings page in wp-admin.
 
 == Changelog ==
+= 1.4.0 2026-12-15 =
+* Security - product protection and shipping protection prices are now set on the server from Extend, instead of being taken from the browser
+* Security - the storefront cart endpoint now requires a nonce
+* Change - the shopper's IP address is sent to Extend so offers and prices match their location. Sites behind a proxy or CDN, see Extend > Documentation
+* Change - Extend responses are cached only on sites with a persistent object cache
+* Add - orders sent to Extend include the offer each protection plan was sold from
+* Fix - block checkout orders now record the shipping protection quote
+* Note - protection plans already in shoppers' carts when the plugin is updated are removed once and can be added again
+
 = 1.3.3 2026-12-13 =
 * Security - the Extend API client secrets and cached access tokens are stored encrypted in the database, with a key derived from each environment's Store ID. Existing secrets are encrypted automatically on update. Changing a Store ID re-encrypts the saved secret, so it does not need to be re-entered
 

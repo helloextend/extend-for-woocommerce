@@ -16,7 +16,7 @@
  * Plugin Name:       Extend Protection For WooCommerce
  * Plugin URI:        https://docs.extend.com/docs/extend-protection-plugin-for-woocommerce
  * Description:       Extend Protection for Woocommerce. Allows WooCommerce merchants to offer product and shipping protection to their customers.
- * Version:           1.3.3
+ * Version:           1.4.0
  * Author:            Extend, Inc.
  * Author URI:        https://extend.com/
  * License:           GPL-2.0+
@@ -44,7 +44,7 @@ if (!defined('WPINC')) {
  * Start at version 1.0.0 and use SemVer - https://semver.org
  * Rename this for your plugin and update it as you release new versions.
  */
-define('HELLOEXTEND_PROTECTION_VERSION', '1.3.3');
+define('HELLOEXTEND_PROTECTION_VERSION', '1.4.0');
 define('HELLOEXTEND_PRODUCT_PROTECTION_SKU', 'helloextend-product-protection');
 define('HELLOEXTEND_SHIPPING_PROTECTION_SKU', 'helloextend-shipping-protection');
 
@@ -318,6 +318,17 @@ function helloextend_render_documentation_page()
             <div>
                <img src="' . esc_url(HELLOEXTEND_PLUGIN_URL . '/images/woocommerce_hooks.jpg') . '" >
             </div>
+        </div>
+        <div>
+            <h3><a href="#" id="shopper_location_proxy">2 - Shopper Location Behind a Proxy or CDN</a></h3>
+            <div>
+                <p>Extend uses the shopper\'s IP address to show the offers and prices for their location. The plugin sends Extend the address the connection came from, because forwarded-IP headers such as <code>X-Forwarded-For</code> can be set by anyone unless a proxy in front of your site replaces them.</p>
+                <p>If your site is behind a proxy or CDN, every connection comes from the proxy, so Extend sees the proxy\'s location instead of the shopper\'s.</p>
+                <p>If your proxy or CDN puts the shopper\'s IP in <code>X-Real-IP</code> or <code>X-Forwarded-For</code> and removes any value the visitor sent, add this to a small plugin or your theme\'s <code>functions.php</code>:</p>
+                <pre><code>' . esc_html("add_filter( 'helloextend_trust_proxy_ip_headers', '__return_true' );") . '</code></pre>
+                <p><strong>Only enable it when those headers come from your own proxy.</strong> Otherwise a shopper could choose which location\'s offers they get.</p>
+            </div>
+        </div>
     </div>';
 }
 
@@ -437,7 +448,18 @@ function helloextend_product_protection_create()
     }
 }
 
-function helloextend_get_or_create_shipping_protection_product($fee_amount) {
+/**
+ * Get or create the shared shipping protection product (SKU mode).
+ *
+ * The product's stored price is not the charge: it is shared by every cart
+ * in the store, so writing one shopper's premium onto it would reprice every
+ * other cart. Each cart line is priced from its own server-verified quote by
+ * HelloExtend_Protection_Shipping::stamp_sp_lines(), and a line without one
+ * is removed. The stored price stays at 0.
+ *
+ * @return int|false Product id.
+ */
+function helloextend_get_or_create_shipping_protection_product() {
     $query = new WP_Query([
         'post_type'  => 'product',
         'meta_key'   => '_helloextend_shipping_protection_product',
@@ -447,10 +469,7 @@ function helloextend_get_or_create_shipping_protection_product($fee_amount) {
     ]);
 
     if (!empty($query->posts)) {
-        $product_id = $query->posts[0]->ID;
-        update_post_meta($product_id, '_price', $fee_amount);
-        update_post_meta($product_id, '_regular_price', $fee_amount);
-        return $product_id;
+        return $query->posts[0]->ID;
     }
 
     $product_id = wp_insert_post([
@@ -462,8 +481,8 @@ function helloextend_get_or_create_shipping_protection_product($fee_amount) {
 
     if (!is_wp_error($product_id)) {
         update_post_meta($product_id, '_virtual', 'yes');
-        update_post_meta($product_id, '_price', $fee_amount);
-        update_post_meta($product_id, '_regular_price', $fee_amount);
+        update_post_meta($product_id, '_price', 0);
+        update_post_meta($product_id, '_regular_price', 0);
         update_post_meta($product_id, '_visibility', 'hidden');
         update_post_meta($product_id, '_catalog_visibility', 'hidden');
         update_post_meta($product_id, '_helloextend_shipping_protection_product', 1);
@@ -651,49 +670,28 @@ function helloextend_add_shipping_protection_fee()
         return;
     }
 
-    if (isset($_POST['fee_amount']) && isset($_POST['fee_label'])) {
-        $fee_amount = round(floatval(sanitize_text_field(wp_unslash($_POST['fee_amount']))) / 100, 2);
-        $fee_label  = sanitize_text_field(wp_unslash($_POST['fee_label']));
-        $shipping_quote_id = ( !empty($_POST['shipping_quote_id'] ))  ? (sanitize_key( wp_unslash( $_POST['shipping_quote_id']))) : null;
+    // fee_amount and shipping_quote_id from the browser are ignored: they are
+    // shopper-controlled. The server quotes the cart it holds and charges that.
+    $quote = HelloExtend_Protection_SP_Pricing::enable();
 
-        if ($fee_amount && $fee_label && $shipping_quote_id) {
-            WC()->session->set('shipping_fee', true);
-            WC()->session->set('shipping_fee_value', $fee_amount);
-            WC()->session->set('shipping_quote_id', $shipping_quote_id);
-
-            // Add the SP product here rather than in woocommerce_cart_calculate_fees: adding a cart item
-            // mid-calculation left the totals stale until a second update_checkout.
-            if (helloextend_sp_add_as_sku()) {
-                $product_id = helloextend_get_or_create_shipping_protection_product($fee_amount);
-                if (!$product_id) {
-                    HelloExtend_Protection_Logger::helloextend_log_error('Could not create or retrieve shipping protection product');
-                    wp_die();
-                }
-
-                $already_in_cart = false;
-                foreach (WC()->cart->get_cart() as $cart_item_key => $values) {
-                    if ($values['product_id'] == $product_id) {
-                        $already_in_cart = true;
-                        break;
-                    }
-                }
-
-                if (!$already_in_cart) {
-                    $cart_item_key = WC()->cart->add_to_cart($product_id, 1);
-                    if (!$cart_item_key) {
-                        WC()->session->set('shipping_fee', false);
-                        WC()->session->set('shipping_fee_value', null);
-                        WC()->session->set('shipping_quote_id', null);
-                        echo ' No shipping protection fee added because of an error ';
-                        wp_die();
-                    }
-                }
-                WC()->cart->calculate_totals();
-            }
-        } else {
-            echo ' No shipping protection fee added because of an error ';
+    if (is_wp_error($quote)) {
+        HelloExtend_Protection_Logger::helloextend_log_error('SP not added: ' . $quote->get_error_message());
+        if (helloextend_sp_add_as_sku()) {
+            helloextend_remove_shipping_protection_product_from_cart();
         }
+        WC()->cart->calculate_totals();
+        wp_send_json_error('Shipping protection could not be added.', HelloExtend_Protection_Plan_Pricing::is_definitive($quote) ? 422 : 503);
     }
+
+    // Add the SP product here rather than in woocommerce_cart_calculate_fees: adding a cart item
+    // mid-calculation left the totals stale until a second update_checkout.
+    if (helloextend_sp_add_as_sku() && !HelloExtend_Protection_Shipping::add_sp_product()) {
+        HelloExtend_Protection_SP_Pricing::clear();
+        WC()->cart->calculate_totals();
+        wp_send_json_error('Shipping protection could not be added.', 500);
+    }
+
+    WC()->cart->calculate_totals();
     wp_die();
 }
 
@@ -786,14 +784,19 @@ function helloextend_set_shipping_fee()
     $fee_label = __('Extend Shipping Protection', 'helloextend-protection');
     $shipping_fee = WC()->session->get('shipping_fee');
     $remove_fee = WC()->session->get('shipping_fee_remove');
-    $fee_amount = WC()->session->get('shipping_fee_value');
 
     $add_as_sku = helloextend_sp_add_as_sku();
 
     // In SKU mode the SP product is added by helloextend_add_shipping_protection_fee()
     if ($shipping_fee == 1) {
         if (!$add_as_sku) {
-            WC()->cart->add_fee($fee_label, $fee_amount);
+            // The server-verified premium for this cart (cents), re-quoted if
+            // the cart changed. HelloExtend_Protection_Shipping::set_sp_fee()
+            // adds the same fee from the same value; whichever runs first wins.
+            $premium = HelloExtend_Protection_SP_Pricing::current_premium();
+            if ($premium !== null) {
+                WC()->cart->add_fee($fee_label, round($premium / 100, 2));
+            }
         }
     } elseif ($remove_fee == 1) {
         if ($add_as_sku) {

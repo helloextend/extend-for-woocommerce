@@ -16,6 +16,7 @@ if (! defined('ABSPATH') ) {
 }
 
 require_once __DIR__ . '/class-helloextend-protection-crypto.php';
+require_once __DIR__ . '/class-helloextend-protection-plan-pricing.php';
 
 class HelloExtend_Protection_Global
 {
@@ -58,6 +59,14 @@ class HelloExtend_Protection_Global
      * @var bool
      */
     public static $is_adding_warranty = false;
+
+    /**
+     * True during a checkout submission (legacy or Store API), when plans are
+     * checked with Extend without the response cache.
+     *
+     * @var bool
+     */
+    private static $is_checkout_submission = false;
 
     /**
      * Constructor
@@ -107,8 +116,27 @@ class HelloExtend_Protection_Global
         // add properties to warranty products
         add_action('woocommerce_checkout_create_order_line_item', [$this, 'order_item_meta'], 10, 3);
 
-        // update price for warranty items
+        // update price for warranty items (drops lines without a server-verified plan)
         add_action('woocommerce_before_calculate_totals', [$this, 'update_price'], 9999);
+
+        // The warranty product may only enter the cart through
+        // helloextend_add_to_cart(), which prices the plan on the server. This
+        // closes ?add-to-cart=, the Store API add-item route and any other
+        // generic add path.
+        add_filter('woocommerce_add_to_cart_validation', [$this, 'block_direct_warranty_add'], 10, 2);
+
+        // Re-check every plan with Extend on cart/checkout validation. Runs on
+        // the cart page, the legacy checkout (WC_Checkout::check_cart_items) and
+        // the Store API (CartController::validate_cart) for block Cart/Checkout.
+        // Priority 20, after the cart normalizer (10) has settled quantities, so
+        // a merged line is trimmed back before its quantity is judged.
+        add_action('woocommerce_check_cart_items', [$this, 'revalidate_cart_plans'], 20);
+
+        // Mark checkout submissions so the cart check above asks Extend afresh.
+        // Both checkouts validate the cart before payment, including a retry
+        // that reuses a pending/failed order without rebuilding its lines.
+        add_action('woocommerce_before_checkout_process', [$this, 'mark_checkout_submission']);
+        add_filter('rest_request_before_callbacks', [$this, 'mark_store_api_checkout_submission'], 10, 3);
 
         // Stamp the plan price the moment the cart line is rehydrated from session,
         // before any coupon/totals logic reads it. Makes the price authoritative for
@@ -147,6 +175,13 @@ class HelloExtend_Protection_Global
      */
     public static function helloextend_get_cart()
     {
+        // Same-origin callers only: the cart scripts send the storefront nonce
+        // localized as ExtendWooCommerce.nonce. Without it, any page could make
+        // the shopper's browser request this endpoint.
+        if (!check_ajax_referer('helloextend_add_to_cart', 'nonce', false)) {
+            wp_send_json_error('Invalid nonce', 403);
+        }
+
         $cart     = WC()->cart->get_cart();
         $settings = self::helloextend_get_settings();
 
@@ -160,7 +195,7 @@ class HelloExtend_Protection_Global
 
             // add sku to cart item and label it referenceId
             $cart[$cart_item_key]['referenceId']  = $referenceId;
-            $cart[$cart_item_key]['product_name'] = $_woo_product->get_name();
+            $cart[$cart_item_key]['product_name'] = $_woo_product ? $_woo_product->get_name() : '';
         }
 
         echo wp_json_encode($cart, JSON_PRETTY_PRINT);
@@ -303,23 +338,61 @@ class HelloExtend_Protection_Global
         // Use the cached lookup rather than wc_get_product_id_by_sku() (a postmeta
         // join on every add-to-cart); returns null when no live product exists.
         $warranty_product_id = helloextend_product_protection_id();
-        $quantity            = isset($_REQUEST['quantity']) ? (int) sanitize_key($_REQUEST['quantity']) : null;
-        $helloextend_data    = isset($_REQUEST['extendData']) ? array_map('sanitize_text_field', wp_unslash($_REQUEST['extendData'])): null;
+        $raw_quantity        = isset($_REQUEST['quantity']) && is_scalar($_REQUEST['quantity']) ? trim((string) wp_unslash($_REQUEST['quantity'])) : '';
+        // Whole numbers only: "1.5" or "2e1" must be rejected, not truncated.
+        $quantity            = ctype_digit($raw_quantity) && strlen($raw_quantity) <= 3 ? (int) $raw_quantity : null;
+        $raw_data            = isset($_REQUEST['extendData']) && is_array($_REQUEST['extendData'])
+            ? array_map('sanitize_text_field', wp_unslash($_REQUEST['extendData'])) : null;
 
-        if (!isset($warranty_product_id) || !isset($quantity) || !isset($helloextend_data)) {
-            return;
+        if (!isset($warranty_product_id) || !isset($raw_data)) {
+            wp_send_json_error('Missing plan data', 400);
+            wp_die();
         }
 
-        if (!empty($helloextend_data['leadToken'])) {
-            $helloextend_data['leadQuantity'] = $quantity;
+        if (!isset($quantity) || $quantity < 1 || $quantity > 999) {
+            wp_send_json_error('Invalid quantity', 400);
+            wp_die();
         }
+
+        // Only identifiers are taken from the browser. extendData.price (and
+        // any other pricing field) is ignored: the price comes from Extend.
+        $request = array(
+            'planId'             => isset($raw_data['planId']) ? $raw_data['planId'] : '',
+            'covered_product_id' => isset($raw_data['covered_product_id']) ? $raw_data['covered_product_id'] : '',
+            'offerPlanId'        => isset($raw_data['offerPlanId']) ? $raw_data['offerPlanId'] : '',
+            'leadToken'          => isset($raw_data['leadToken']) ? $raw_data['leadToken'] : '',
+        );
+
+        // A lead's limit covers every line for that lead, so check the total the
+        // cart would hold after this add. A second add past the limit is refused
+        // here, before it can merge into or sit beside the existing line.
+        $check_quantity = $quantity;
+        if ($request['leadToken'] !== '') {
+            $check_quantity += self::lead_quantity_in_cart(WC()->cart->get_cart_contents(), $request['leadToken']);
+        }
+
+        $plan = HelloExtend_Protection_Plan_Pricing::resolve($request, $check_quantity);
+
+        if (is_wp_error($plan)) {
+            HelloExtend_Protection_Logger::helloextend_log_error(
+                'Add to cart rejected for plan ' . $request['planId'] . ' / product ' . $request['covered_product_id'] . ': ' . $plan->get_error_message()
+            );
+            $status = HelloExtend_Protection_Plan_Pricing::is_definitive($plan) ? 422 : 503;
+            wp_send_json_error('The protection plan could not be added.', $status);
+            wp_die();
+        }
+
+        $cart_item_data = self::build_cart_item_data($plan, $quantity);
 
         // Flag the orphan-warranty normalizer off while we add the warranty by
         // itself; the covered product is added in a separate follow-up request,
         // where normalization runs normally with both items present.
         self::$is_adding_warranty = true;
-        WC()->cart->add_to_cart($warranty_product_id, $quantity, 0, 0, ['extendData' => $helloextend_data]);
-        self::$is_adding_warranty = false;
+        try {
+            WC()->cart->add_to_cart($warranty_product_id, $quantity, 0, 0, $cart_item_data);
+        } finally {
+            self::$is_adding_warranty = false;
+        }
 
         //fix session issue on first add to cart
         WC()->session->set_customer_session_cookie(true);
@@ -327,19 +400,312 @@ class HelloExtend_Protection_Global
         wp_die();
     }
 
+    /**
+     * Build the cart item data for a verified plan.
+     *
+     * extendData keeps the keys the rest of the plugin (and its JS) reads, but
+     * every value in it is the server's: price, term and title all belong to
+     * the plan Extend returned for this planId. Nothing the browser sent besides
+     * the identifiers is kept, so a label can never describe a different plan
+     * than the one priced. When Extend omits a term or title, they are left
+     * blank rather than taken from the request.
+     *
+     * @param array $plan     Verified plan from HelloExtend_Protection_Plan_Pricing::resolve().
+     * @param int   $quantity Plan quantity.
+     * @return array
+     */
+    private static function build_cart_item_data($plan, $quantity)
+    {
+        $term  = $plan['term'] !== null ? $plan['term'] : '';
+        $title = $plan['title'] !== '' ? $plan['title'] : 'Extend Protection Plan';
+
+        $extend_data = array(
+            'planId'             => $plan['planId'],
+            'covered_product_id' => $plan['covered_product_id'],
+            'price'              => $plan['price'],
+            'term'               => $term,
+            'title'              => $title,
+        );
+
+        if (!empty($plan['offerPlanId'])) {
+            $extend_data['offerPlanId'] = $plan['offerPlanId'];
+        }
+
+        if (!empty($plan['leadToken'])) {
+            $extend_data['leadToken']    = $plan['leadToken'];
+            $extend_data['leadQuantity'] = $quantity;
+        }
+
+        return array(
+            'extendData'                                    => $extend_data,
+            HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY => array(
+                'planId'             => $plan['planId'],
+                'covered_product_id' => $plan['covered_product_id'],
+                'price'              => $plan['price'],
+                'term'               => $term,
+                'leadToken'          => $plan['leadToken'],
+                'leadQuantity'       => $plan['leadQuantity'],
+            ),
+        );
+    }
+
+    /**
+     * Whether a cart item is the Extend product protection product.
+     *
+     * @param array $cart_item Cart item.
+     * @return bool
+     */
+    private static function is_warranty_line($cart_item)
+    {
+        $warranty_product_id = helloextend_product_protection_id();
+
+        return $warranty_product_id && isset($cart_item['product_id']) && (int) $cart_item['product_id'] === (int) $warranty_product_id;
+    }
+
+    /**
+     * Units of a lead's plans already in the cart, across every line.
+     *
+     * Reads the lead token from the verified record, not from extendData.
+     *
+     * @param array  $contents   Cart contents.
+     * @param string $lead_token Lead token.
+     * @return int
+     */
+    private static function lead_quantity_in_cart($contents, $lead_token)
+    {
+        $total = 0;
+
+        foreach ($contents as $cart_item) {
+            $verified = isset($cart_item[HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY]) ? $cart_item[HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY] : null;
+            if (self::is_warranty_line($cart_item) && is_array($verified)
+                && !empty($verified['leadToken']) && (string) $verified['leadToken'] === (string) $lead_token
+            ) {
+                $total += (int) $cart_item['quantity'];
+            }
+        }
+
+        return $total;
+    }
+
+    /**
+     * Quantity to check a cart line with: the whole lead's total for a lead
+     * plan, the line's own quantity otherwise.
+     *
+     * @param array $contents  Cart contents.
+     * @param array $cart_item The line being checked.
+     * @return int
+     */
+    private static function check_quantity_for_line($contents, $cart_item)
+    {
+        $verified = isset($cart_item[HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY]) ? $cart_item[HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY] : array();
+
+        if (!empty($verified['leadToken'])) {
+            return self::lead_quantity_in_cart($contents, $verified['leadToken']);
+        }
+
+        return (int) $cart_item['quantity'];
+    }
+
+    /**
+     * Whether this request is a checkout submission (legacy or Store API).
+     *
+     * @return bool
+     */
+    public static function is_checkout_submission()
+    {
+        return self::$is_checkout_submission;
+    }
+
+    /**
+     * Flag a legacy checkout submission.
+     *
+     * @return void
+     */
+    public function mark_checkout_submission()
+    {
+        self::$is_checkout_submission = true;
+    }
+
+    /**
+     * Flag a Store API (block) checkout submission.
+     *
+     * @param mixed           $response Response so far (passed through).
+     * @param array           $handler  Route handler.
+     * @param WP_REST_Request $request  Request.
+     * @return mixed
+     */
+    public function mark_store_api_checkout_submission($response, $handler, $request)
+    {
+        if ($request instanceof WP_REST_Request
+            && $request->get_method() === 'POST'
+            && preg_match('#^/wc/store(/v\d+)?/checkout/?$#', $request->get_route())
+        ) {
+            self::$is_checkout_submission = true;
+        }
+
+        return $response;
+    }
+
+    /**
+     * Refuse adding the warranty product through any path but our own handler.
+     *
+     * @param bool $passed     Validation result so far.
+     * @param int  $product_id Product being added.
+     * @return bool
+     */
+    public function block_direct_warranty_add($passed, $product_id)
+    {
+        $warranty_product_id = helloextend_product_protection_id();
+
+        if ($warranty_product_id && (int) $product_id === (int) $warranty_product_id && !self::$is_adding_warranty) {
+            wc_add_notice(__('Extend protection plans can only be added from a product offer.', 'helloextend-protection'), 'error');
+            return false;
+        }
+
+        return $passed;
+    }
+
+    /**
+     * Remove cart lines without touching cart hooks.
+     *
+     * set_cart_contents() fires no remove/quantity actions, so this is safe
+     * inside woocommerce_before_calculate_totals without re-entering the cart
+     * normalizer or calculate_totals().
+     *
+     * @param WC_Cart $cart Cart.
+     * @param array   $keys Cart item keys to drop.
+     * @return void
+     */
+    private function drop_cart_lines($cart, $keys)
+    {
+        if (empty($keys)) {
+            return;
+        }
+
+        $contents = $cart->get_cart_contents();
+        foreach ($keys as $key) {
+            unset($contents[$key]);
+        }
+        $cart->set_cart_contents($contents);
+    }
+
+    /**
+     * Re-check every warranty line with Extend.
+     *
+     * Hooked to woocommerce_check_cart_items, which the cart page, the legacy
+     * checkout and the Store API checkout all run before an order is placed.
+     * A plan Extend no longer offers is removed; a plan whose price changed is
+     * repriced and the shopper is told, which also stops the checkout so the
+     * customer pays the price they saw.
+     *
+     * Extend is only asked on a checkout submission, and then without the
+     * cross-request cache, so a retry that reuses an order (whose lines
+     * WooCommerce does not rebuild) still gets a fresh answer before payment.
+     * Ordinary cart views trust the price Extend confirmed at add-to-cart,
+     * which is kept in the server-side session: calling Extend on every view
+     * would cost a request per page load. Lines without a confirmed price are
+     * removed by update_price() whenever totals run.
+     *
+     * Lead plans are checked against the lead's total across all its lines.
+     *
+     * @return void
+     */
+    public function revalidate_cart_plans()
+    {
+        if (!function_exists('WC') || !WC()->cart instanceof WC_Cart) {
+            return;
+        }
+
+        if (!self::$is_checkout_submission) {
+            return;
+        }
+
+        $cart     = WC()->cart;
+        $contents = $cart->get_cart_contents();
+        $drop     = array();
+        $changed  = false;
+
+        foreach ($contents as $key => $cart_item) {
+            if (!self::is_warranty_line($cart_item)) {
+                continue;
+            }
+
+            $current = HelloExtend_Protection_Plan_Pricing::get_verified_price($cart_item);
+            if ($current === null) {
+                $drop[] = $key;
+                continue;
+            }
+
+            $plan = HelloExtend_Protection_Plan_Pricing::resolve(
+                HelloExtend_Protection_Plan_Pricing::recheck_request($cart_item),
+                self::check_quantity_for_line($contents, $cart_item),
+                true
+            );
+
+            if (is_wp_error($plan)) {
+                if (HelloExtend_Protection_Plan_Pricing::is_definitive($plan)) {
+                    $drop[] = $key;
+                }
+                // Extend unreachable: keep the price Extend confirmed at add time.
+                continue;
+            }
+
+            if ($plan['price'] !== $current) {
+                $contents[$key][HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY]['price'] = $plan['price'];
+                $contents[$key]['extendData']['price'] = $plan['price'];
+                $changed = true;
+            }
+        }
+
+        foreach ($drop as $key) {
+            unset($contents[$key]);
+        }
+
+        if ($drop || $changed) {
+            $cart->set_cart_contents($contents);
+            $cart->calculate_totals();
+        }
+
+        if ($drop) {
+            wc_add_notice(__('A protection plan in your cart is no longer available and was removed. Please review your cart.', 'helloextend-protection'), 'error');
+        } elseif ($changed) {
+            wc_add_notice(__('The price of a protection plan in your cart has changed. Please review your cart.', 'helloextend-protection'), 'error');
+        }
+    }
+
     // update_price($cart_object)
     // @param $cart_object : WC_Cart, represents current cart object
+    //
+    // Prices every warranty line from the server-verified plan record, never
+    // from extendData. A warranty line without one (a session from before this
+    // check existed, or a line that reached the cart some other way) is
+    // removed, so it can never be charged at the base or a tampered price.
     public function update_price($cart_object)
     {
-        $cart_items = $cart_object->cart_contents;
+        if (!$cart_object instanceof WC_Cart) {
+            return;
+        }
 
-        if (!empty($cart_items)) {
-            foreach ($cart_items as $value) {
-                if (!empty($value['extendData']) && isset($value['extendData']['price']) && is_numeric($value['extendData']['price'])
-                    && isset($value['data']) && $value['data'] instanceof WC_Product) {
-                    $this->stamp_plan_price($value['data'], $value['extendData']['price']);
-                 }
+        $drop = array();
+
+        foreach ($cart_object->get_cart_contents() as $key => $value) {
+            if (!self::is_warranty_line($value)) {
+                continue;
             }
+
+            $price = HelloExtend_Protection_Plan_Pricing::get_verified_price($value);
+
+            if ($price === null || !isset($value['data']) || !$value['data'] instanceof WC_Product) {
+                $drop[] = $key;
+                continue;
+            }
+
+            $this->stamp_plan_price($value['data'], $price);
+        }
+
+        if ($drop) {
+            $this->drop_cart_lines($cart_object, $drop);
+            HelloExtend_Protection_Logger::helloextend_log_error('Removed ' . count($drop) . ' unverified protection plan line(s) from the cart.');
         }
     }
 
@@ -353,12 +719,12 @@ class HelloExtend_Protection_Global
      * (a price-above-regular state). Aligning all three removes that ambiguity.
      *
      * @param WC_Product $product     The warranty product object on the cart line.
-     * @param int|string $price_cents The Extend plan price in cents (from extendData).
+     * @param int        $price_cents The server-verified Extend plan price in cents.
      * @return void
      */
     private function stamp_plan_price($product, $price_cents)
     {
-        $price = round((float) $price_cents / 100, 2);
+        $price = round((int) $price_cents / 100, 2);
         $product->set_regular_price($price);
         $product->set_sale_price('');
         $product->set_price($price);
@@ -385,13 +751,12 @@ class HelloExtend_Protection_Global
         }
 
         foreach ($cart->get_cart() as $cart_item) {
-            if (!empty($cart_item['extendData'])
-                && isset($cart_item['extendData']['price'])
-                && is_numeric($cart_item['extendData']['price'])
+            $price = HelloExtend_Protection_Plan_Pricing::get_verified_price($cart_item);
+            if ($price !== null
                 && isset($cart_item['data'])
                 && $cart_item['data'] instanceof WC_Product
             ) {
-                $this->stamp_plan_price($cart_item['data'], $cart_item['extendData']['price']);
+                $this->stamp_plan_price($cart_item['data'], $price);
             }
         }
     }
@@ -406,12 +771,12 @@ class HelloExtend_Protection_Global
      */
     public function restore_price_from_session($cart_item, $values)
     {
-        if (!empty($values['extendData']['price'])
-            && is_numeric($values['extendData']['price'])
+        $price = HelloExtend_Protection_Plan_Pricing::get_verified_price($values);
+        if ($price !== null
             && isset($cart_item['data'])
             && $cart_item['data'] instanceof WC_Product
         ) {
-            $this->stamp_plan_price($cart_item['data'], $values['extendData']['price']);
+            $this->stamp_plan_price($cart_item['data'], $price);
         }
 
         return $cart_item;
@@ -428,11 +793,9 @@ class HelloExtend_Protection_Global
      */
     public function cart_item_subtotal($subtotal, $cart_item, $cart_item_key)
     {
-        if (!empty($cart_item['extendData'])
-            && isset($cart_item['extendData']['price'])
-            && is_numeric($cart_item['extendData']['price'])
-        ) {
-            $price    = round((float) $cart_item['extendData']['price'] / 100, 2);
+        $cents = HelloExtend_Protection_Plan_Pricing::get_verified_price($cart_item);
+        if ($cents !== null) {
+            $price    = round($cents / 100, 2);
             $quantity = isset($cart_item['quantity']) ? (int) $cart_item['quantity'] : 1;
 
             return wc_price($price * $quantity);
@@ -443,9 +806,9 @@ class HelloExtend_Protection_Global
 
     public function cart_item_price($price, $cart_item, $cart_item_key)
     {
-        if (isset($cart_item['extendData']) && !empty($cart_item['extendData'])) {
-            $price = round($cart_item['extendData']['price'] / 100, 2);
-            return wc_price($price);
+        $cents = HelloExtend_Protection_Plan_Pricing::get_verified_price($cart_item);
+        if ($cents !== null) {
+            return wc_price(round($cents / 100, 2));
         }
         return $price;
     }
@@ -459,8 +822,8 @@ class HelloExtend_Protection_Global
     {
 
         if (isset($cart_item['extendData']) && !empty($cart_item['extendData'])) {
-            $term = $cart_item['extendData']['term'];
-            return "Extend Protection Plan - {$term} Months";
+            $term = isset($cart_item['extendData']['term']) ? absint($cart_item['extendData']['term']) : 0;
+            return $term ? "Extend Protection Plan - {$term} Months" : 'Extend Protection Plan';
         }
 
         return $name;
@@ -487,27 +850,58 @@ class HelloExtend_Protection_Global
     // @param $cart_item_key : cart item unique key
     // @param $cart_item : current cart item
     // This function transfers data from cart items, to order items
+    //
+    // Fires on both the legacy checkout and the Store API (block) checkout.
+    // Throwing here stops the order from being created.
     public function order_item_meta($item, $cart_item_key, $cart_item)
     {
-        if (isset($cart_item['extendData']) &&  !empty($cart_item['extendData'])) {
-            $item->add_meta_data('_helloextend_data', $cart_item['extendData']);
+        if (self::is_warranty_line($cart_item)) {
+            $verified_price = HelloExtend_Protection_Plan_Pricing::get_verified_price($cart_item);
+            if ($verified_price === null) {
+                throw new Exception(esc_html__('A protection plan in your cart could not be verified. Please remove it and add it again.', 'helloextend-protection'));
+            }
+
+            // Ask Extend again, bypassing the cache, so the order is priced from
+            // Extend's current answer. If Extend is unreachable, the price it
+            // confirmed at add-to-cart time stands; if it says the plan is not
+            // valid, or the price moved, the order is stopped rather than
+            // charged at a price the customer did not see.
+            $contents = (function_exists('WC') && WC()->cart instanceof WC_Cart) ? WC()->cart->get_cart_contents() : array($cart_item_key => $cart_item);
+            $plan     = HelloExtend_Protection_Plan_Pricing::resolve(
+                HelloExtend_Protection_Plan_Pricing::recheck_request($cart_item),
+                self::check_quantity_for_line($contents, $cart_item),
+                true
+            );
+            if (is_wp_error($plan)) {
+                if (HelloExtend_Protection_Plan_Pricing::is_definitive($plan)) {
+                    HelloExtend_Protection_Logger::helloextend_log_error('Order blocked: protection plan failed verification: ' . $plan->get_error_message());
+                    // Take the line out so a later attempt cannot fall back to
+                    // its stored price if Extend happens to be unreachable then.
+                    $this->remove_cart_line($cart_item_key);
+                    throw new Exception(esc_html__('A protection plan in your cart is no longer available. Please review your cart.', 'helloextend-protection'));
+                }
+            } elseif ($plan['price'] !== $verified_price) {
+                $this->reprice_cart_line($cart_item_key, $plan['price']);
+                throw new Exception(esc_html__('The price of a protection plan in your cart has changed. Please review your cart.', 'helloextend-protection'));
+            }
+
+            $extend_data          = $cart_item['extendData'];
+            $extend_data['price'] = $verified_price;
+            $item->add_meta_data('_helloextend_data', $extend_data);
 
             // Force the WooCommerce order line item to carry the Extend plan price.
-            // The warranty product's base price is $1; the real plan price lives in
-            // extendData. Cart-level set_price() is transient (see update_price /
-            // restore_price_from_session) and does not reliably survive into the
-            // order under coupon plugins or the block/Store API checkout, which
-            // rebuild the line total from the $1 base. Stamping the line subtotal
-            // and total here makes the order total authoritative for BOTH classic
-            // and block checkout — this hook fires on both paths.
-            if (isset($cart_item['extendData']['price']) && is_numeric($cart_item['extendData']['price'])) {
-                $plan_price  = round((float) $cart_item['extendData']['price'] / 100, 2);
-                $quantity    = isset($cart_item['quantity']) ? (int) $cart_item['quantity'] : $item->get_quantity();
-                $line_amount = $plan_price * $quantity;
+            // The warranty product's base price is $1. Cart-level set_price() is
+            // transient (see update_price / restore_price_from_session) and does
+            // not reliably survive into the order under coupon plugins or the
+            // block/Store API checkout, which rebuild the line total from the $1
+            // base. Stamping the line subtotal and total here makes the order
+            // line authoritative for BOTH classic and block checkout.
+            $plan_price  = round($verified_price / 100, 2);
+            $quantity    = isset($cart_item['quantity']) ? (int) $cart_item['quantity'] : $item->get_quantity();
+            $line_amount = $plan_price * $quantity;
 
-                $item->set_subtotal($line_amount);
-                $item->set_total($line_amount);
-            }
+            $item->set_subtotal($line_amount);
+            $item->set_total($line_amount);
 
             $covered_id = $cart_item['extendData']['covered_product_id'];
             $term       = $cart_item['extendData']['term'];
@@ -518,13 +912,55 @@ class HelloExtend_Protection_Global
             $covered_title = $covered->get_name();
 
             $item->add_meta_data('Warranty', $title);
-            $item->add_meta_data('Warranty Term', $term . ' Months');
+            if (absint($term)) {
+                $item->add_meta_data('Warranty Term', absint($term) . ' Months');
+            }
             $item->add_meta_data('Plan Id', $sku);
             $item->add_meta_data('Covered Product', $covered_title);
             if (isset($cart_item['extendData']['leadToken'])) {
                 $item->add_meta_data('Lead Token', $cart_item['extendData']['leadToken']);
             }
         }
+    }
+
+    /**
+     * Remove a cart line and recalculate.
+     *
+     * @param string $cart_item_key Cart item key.
+     * @return void
+     */
+    private function remove_cart_line($cart_item_key)
+    {
+        if (!function_exists('WC') || !WC()->cart instanceof WC_Cart) {
+            return;
+        }
+
+        $this->drop_cart_lines(WC()->cart, array($cart_item_key));
+        WC()->cart->calculate_totals();
+    }
+
+    /**
+     * Store a new Extend price on a cart line and recalculate.
+     *
+     * @param string $cart_item_key Cart item key.
+     * @param int    $price         New verified price in cents.
+     * @return void
+     */
+    private function reprice_cart_line($cart_item_key, $price)
+    {
+        if (!function_exists('WC') || !WC()->cart instanceof WC_Cart) {
+            return;
+        }
+
+        $contents = WC()->cart->get_cart_contents();
+        if (!isset($contents[$cart_item_key])) {
+            return;
+        }
+
+        $contents[$cart_item_key][HelloExtend_Protection_Plan_Pricing::VERIFIED_KEY]['price'] = $price;
+        $contents[$cart_item_key]['extendData']['price'] = $price;
+        WC()->cart->set_cart_contents($contents);
+        WC()->cart->calculate_totals();
     }
 
     // checkout_details($data, $cart_item)
@@ -560,10 +996,12 @@ class HelloExtend_Protection_Global
                 'key'   => 'Product',
                 'value' => $covered_title,
             ];
-            $data[]        = [
-                'key'   => 'Term',
-                'value' => $term . ' Months',
-            ];
+            if (absint($term)) {
+                $data[] = [
+                    'key'   => 'Term',
+                    'value' => absint($term) . ' Months',
+                ];
+            }
         }
 
         return $data;
@@ -583,6 +1021,9 @@ class HelloExtend_Protection_Global
         $ajaxurl        = admin_url('admin-ajax.php');
 		$debug_log_enabled = array_key_exists('enable_helloextend_debug', $settings) ? $settings['enable_helloextend_debug'] : 0;
 	    $log_enabled 	= array_key_exists('enable_helloextend_log', $settings) ? $settings['enable_helloextend_log'] : 0;
+        // One storefront nonce for every storefront AJAX action: add-to-cart,
+        // the cart fetch and the logger. They are all printed on the same
+        // pages for the same shopper, so separate nonces would add nothing.
         $nonce          =  wp_create_nonce('helloextend_add_to_cart');
 
 		if ($store_id){
@@ -743,7 +1184,7 @@ class HelloExtend_Protection_Global
     {
         $cart_url = wc_get_cart_url();
         // This replaces the ExtendWooCommerce object, so it must carry the nonce
-        // too: add-to-cart and the storefront logger both require it.
+        // too: add-to-cart, the cart fetch and the storefront logger require it.
         $nonce    = wp_create_nonce('helloextend_add_to_cart');
         wp_enqueue_script('helloextend_global_post_purchase_script');
         wp_localize_script('helloextend_global_post_purchase_script', 'ExtendWooCommerce', compact('store_id', 'leadToken', 'ajaxurl', 'environment', 'cart_url', 'nonce'));

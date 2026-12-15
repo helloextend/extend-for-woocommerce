@@ -24,11 +24,9 @@
           $.ajax({
             type: "POST",
             url: ajax_url,
+            // The server quotes the cart itself; no price is sent from here.
             data: {
               action: "add_shipping_protection_fee",
-              fee_amount: quote.premium,
-              fee_label: "Shipping Protection",
-              shipping_quote_id: quote.id,
             },
             success: refreshCheckout,
           });
@@ -49,11 +47,9 @@
           $.ajax({
             type: "POST",
             url: ajax_url,
+            // The server quotes the cart itself; no price is sent from here.
             data: {
               action: "add_shipping_protection_fee",
-              fee_amount: quote.premium,
-              fee_label: "Shipping Protection",
-              shipping_quote_id: quote.id,
             },
             success: refreshCheckout,
           });
