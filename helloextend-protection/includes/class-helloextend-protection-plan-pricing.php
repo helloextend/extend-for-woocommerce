@@ -53,7 +53,10 @@ class HelloExtend_Protection_Plan_Pricing
     );
 
     /**
-     * Per-request memo of Extend responses, keyed by URL.
+     * Per-request memo of Extend answers, keyed by URL. Each entry is the
+     * result (decoded body or WP_Error) and whether it came from Extend in
+     * this request, so a fresh check asked twice in one request (checkout
+     * validation, then order line creation) calls Extend once.
      *
      * @var array
      */
@@ -253,8 +256,17 @@ class HelloExtend_Protection_Plan_Pricing
             return (int) $value;
         }
 
-        if (is_string($value) && ctype_digit($value) && (int) $value > 0) {
-            return (int) $value;
+        if (is_string($value) && ctype_digit($value)) {
+            // Casting an over-range digit string clamps it to PHP_INT_MAX,
+            // which would turn garbage into a "valid" price. Compare first.
+            $digits = ltrim($value, '0');
+            $max    = (string) PHP_INT_MAX;
+            if ($digits === '' || strlen($digits) > strlen($max)
+                || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)
+            ) {
+                return null;
+            }
+            return (int) $digits;
         }
 
         return null;
@@ -464,26 +476,55 @@ class HelloExtend_Protection_Plan_Pricing
     /**
      * GET a JSON document from Extend, with a short cache for successes.
      *
+     * A definite "no" from Extend (400 or 404) evicts any cached "yes" for the
+     * same URL, so a plan Extend just withdrew cannot be approved again from
+     * the cache. A timeout or 5xx leaves the cache alone: it says nothing about
+     * whether the offer still stands.
+     *
      * @param string $url     Request URL.
      * @param array  $headers Extra headers.
-     * @param bool   $fresh   Skip the cache.
+     * @param bool   $fresh   Skip the transient cache; reuse only an answer
+     *                        Extend gave earlier in this same request.
      * @return array|WP_Error
      */
     private static function get_json($url, $headers, $fresh)
     {
         $cache_key = 'helloextend_offer_' . md5($url);
 
+        if (isset(self::$memo[$url]) && (!$fresh || self::$memo[$url]['fresh'])) {
+            return self::$memo[$url]['result'];
+        }
+
         if (!$fresh) {
-            if (isset(self::$memo[$url])) {
-                return self::$memo[$url];
-            }
             $cached = get_transient($cache_key);
             if (is_array($cached)) {
-                self::$memo[$url] = $cached;
+                self::$memo[$url] = array('result' => $cached, 'fresh' => false);
                 return $cached;
             }
         }
 
+        $result = self::request_json($url, $headers);
+
+        if (is_array($result)) {
+            set_transient($cache_key, $result, self::CACHE_TTL);
+        } elseif (in_array($result->get_error_code(), array('helloextend_not_found', 'helloextend_plan_not_offered'), true)) {
+            delete_transient($cache_key);
+        }
+
+        self::$memo[$url] = array('result' => $result, 'fresh' => true);
+
+        return $result;
+    }
+
+    /**
+     * Perform the GET and classify the answer.
+     *
+     * @param string $url     Request URL.
+     * @param array  $headers Extra headers.
+     * @return array|WP_Error
+     */
+    private static function request_json($url, $headers)
+    {
         $response = wp_remote_get(
             $url,
             array(
@@ -522,9 +563,6 @@ class HelloExtend_Protection_Plan_Pricing
         if (!is_array($body)) {
             return new WP_Error('helloextend_api_unavailable', 'Extend returned an unreadable response.');
         }
-
-        self::$memo[$url] = $body;
-        set_transient($cache_key, $body, self::CACHE_TTL);
 
         return $body;
     }
