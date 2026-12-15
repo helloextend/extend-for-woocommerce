@@ -175,6 +175,13 @@ class HelloExtend_Protection_Global
      */
     public static function helloextend_get_cart()
     {
+        // Same-origin callers only: the cart scripts send the storefront nonce
+        // localized as ExtendWooCommerce.nonce. Without it, any page could make
+        // the shopper's browser request this endpoint.
+        if (!check_ajax_referer('helloextend_add_to_cart', 'nonce', false)) {
+            wp_send_json_error('Invalid nonce', 403);
+        }
+
         $cart     = WC()->cart->get_cart();
         $settings = self::helloextend_get_settings();
 
@@ -188,7 +195,7 @@ class HelloExtend_Protection_Global
 
             // add sku to cart item and label it referenceId
             $cart[$cart_item_key]['referenceId']  = $referenceId;
-            $cart[$cart_item_key]['product_name'] = $_woo_product->get_name();
+            $cart[$cart_item_key]['product_name'] = $_woo_product ? $_woo_product->get_name() : '';
         }
 
         echo wp_json_encode($cart, JSON_PRETTY_PRINT);
@@ -1014,6 +1021,9 @@ class HelloExtend_Protection_Global
         $ajaxurl        = admin_url('admin-ajax.php');
 		$debug_log_enabled = array_key_exists('enable_helloextend_debug', $settings) ? $settings['enable_helloextend_debug'] : 0;
 	    $log_enabled 	= array_key_exists('enable_helloextend_log', $settings) ? $settings['enable_helloextend_log'] : 0;
+        // One storefront nonce for every storefront AJAX action: add-to-cart,
+        // the cart fetch and the logger. They are all printed on the same
+        // pages for the same shopper, so separate nonces would add nothing.
         $nonce          =  wp_create_nonce('helloextend_add_to_cart');
 
 		if ($store_id){
@@ -1174,7 +1184,7 @@ class HelloExtend_Protection_Global
     {
         $cart_url = wc_get_cart_url();
         // This replaces the ExtendWooCommerce object, so it must carry the nonce
-        // too: add-to-cart and the storefront logger both require it.
+        // too: add-to-cart, the cart fetch and the storefront logger require it.
         $nonce    = wp_create_nonce('helloextend_add_to_cart');
         wp_enqueue_script('helloextend_global_post_purchase_script');
         wp_localize_script('helloextend_global_post_purchase_script', 'ExtendWooCommerce', compact('store_id', 'leadToken', 'ajaxurl', 'environment', 'cart_url', 'nonce'));

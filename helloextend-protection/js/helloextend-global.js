@@ -42,7 +42,8 @@
             return JSON.parse(
                 await $.post(
                     ajaxurl, {
-                        action: "get_cart_helloextend"
+                        action: "get_cart_helloextend",
+                        nonce: ExtendWooCommerce.nonce
                     }
                 ).promise()
             );
