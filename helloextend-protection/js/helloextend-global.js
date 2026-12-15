@@ -13,13 +13,24 @@
 
         async function addPlanToCart(opts)
         {
+            const plan = opts.plan || {};
+
+            /*
+             * Only identifiers are sent. The server looks the plan up with
+             * Extend and prices it there; any price sent from here is ignored.
+             * term and title are display fallbacks for when Extend omits them.
+             */
             return await $.post(
                 ajaxurl, {
                     action: "add_to_cart_helloextend",
                     nonce: ExtendWooCommerce.nonce,
                     quantity: opts.quantity,
                     extendData: {
-                        ...opts.plan,
+                        planId: plan.planId,
+                        covered_product_id: plan.covered_product_id,
+                        offerPlanId: plan.offerPlanId,
+                        term: plan.term,
+                        title: plan.title,
                         leadToken: opts.leadToken
                     }
                 }

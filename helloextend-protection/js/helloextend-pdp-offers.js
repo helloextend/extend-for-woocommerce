@@ -212,7 +212,6 @@
         return ExtendWooCommerce.addPlanToCart({
           quantity: getQuantity(),
           plan: { ...decision.plan, covered_product_id: decision.referenceId },
-          price: (decision.plan.price / 100).toFixed(2),
         });
       }
 
