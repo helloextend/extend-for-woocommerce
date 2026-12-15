@@ -49,7 +49,6 @@ class HelloExtend_Protection_Plan_Pricing
         'helloextend_invalid_request',
         'helloextend_plan_not_offered',
         'helloextend_invalid_price',
-        'helloextend_offer_plan_mismatch',
         'helloextend_lead_not_live',
         'helloextend_lead_quantity',
     );
@@ -160,10 +159,11 @@ class HelloExtend_Protection_Plan_Pricing
             return new WP_Error('helloextend_invalid_price', 'Extend returned an invalid plan price.');
         }
 
-        $verified_offer_plan = self::verify_offer_plan_id($settings, $offer_plan, $covered_id, $plan_id, $plan);
-        if (is_wp_error($verified_offer_plan)) {
-            return $verified_offer_plan;
-        }
+        // The browser's offerPlanId is never stored: it cannot be verified
+        // with merchant API keys (the offer-record endpoint needs the
+        // offers:records:view scope) and does not affect the price. The id
+        // from the server's own offer for this plan is used instead.
+        $verified_offer_plan = isset($plan['offerPlanId']) && is_string($plan['offerPlanId']) ? $plan['offerPlanId'] : null;
 
         $term = isset($plan['contract']['termLength']) && is_numeric($plan['contract']['termLength'])
             ? (int) $plan['contract']['termLength'] : null;
@@ -195,8 +195,7 @@ class HelloExtend_Protection_Plan_Pricing
     /**
      * Identifiers to re-check a cart line with, taken from its verified record.
      *
-     * The offerPlanId is left out: it was checked when the plan was added and
-     * does not affect the price.
+     * The offerPlanId is left out: it does not affect the price.
      *
      * @param array $cart_item A WooCommerce cart item.
      * @return array
@@ -330,122 +329,6 @@ class HelloExtend_Protection_Plan_Pricing
         $token = HelloExtend_Protection_Global::helloextend_get_token();
 
         return self::get_json($url, $token ? array('X-Extend-Access-Token' => $token) : array(), $fresh);
-    }
-
-    /**
-     * Check a browser-supplied offerPlanId against Extend's offer plan record.
-     *
-     * offerPlanIds are minted per offers call, so a fresh offers call cannot
-     * confirm one; the offer record can. Reading records needs the
-     * offers:records:view scope, which not every merchant API client has.
-     * When the record is for another product or plan, the add is rejected.
-     * When the record cannot be found or read, the browser's id is dropped and
-     * the id from the server's own offer is used instead, so an unverified id
-     * never reaches the cart.
-     *
-     * @param array  $settings   Plugin settings.
-     * @param string $offer_plan Browser-supplied offerPlanId, may be empty.
-     * @param int    $covered_id Covered product id.
-     * @param string $plan_id    Plan id.
-     * @param array  $plan       Plan from the server's offer.
-     * @return string|null|WP_Error The offerPlanId to store.
-     */
-    private static function verify_offer_plan_id($settings, $offer_plan, $covered_id, $plan_id, $plan)
-    {
-        $server_offer_plan = isset($plan['offerPlanId']) && is_string($plan['offerPlanId']) ? $plan['offerPlanId'] : null;
-
-        if ($offer_plan === '') {
-            return $server_offer_plan;
-        }
-
-        $token = HelloExtend_Protection_Global::helloextend_get_token();
-        if (!$token) {
-            return $server_offer_plan;
-        }
-
-        $url = add_query_arg(
-            array(
-                'recordType' => 'offerplanrecord',
-                'storeId'    => rawurlencode($settings['store_id']),
-            ),
-            $settings['api_host'] . '/offers/records/' . rawurlencode($offer_plan)
-        );
-
-        $record = self::get_json($url, array('X-Extend-Access-Token' => $token), false);
-
-        if (is_wp_error($record)) {
-            // Unknown, unauthorized or unreachable: the browser's id is not
-            // stored. It never affects the price, so the add goes ahead with
-            // the id from the server's own offer.
-            return $server_offer_plan;
-        }
-
-        $product_ids = array();
-        $plan_ids    = array();
-        self::collect_record_ids($record, $product_ids, $plan_ids);
-
-        if ($product_ids && !in_array((string) $covered_id, $product_ids, true)) {
-            return new WP_Error('helloextend_offer_plan_mismatch', 'Offer plan id belongs to another product.');
-        }
-
-        if ($plan_ids && !in_array($plan_id, $plan_ids, true)) {
-            return new WP_Error('helloextend_offer_plan_mismatch', 'Offer plan id belongs to another plan.');
-        }
-
-        return $offer_plan;
-    }
-
-    /**
-     * Gather product and plan ids from an offer record of any shape.
-     *
-     * @param mixed $node        Record or part of it.
-     * @param array $product_ids Collected product ids.
-     * @param array $plan_ids    Collected plan ids.
-     * @param int   $depth       Recursion guard.
-     * @return void
-     */
-    private static function collect_record_ids($node, &$product_ids, &$plan_ids, $depth = 0)
-    {
-        if (!is_array($node) || $depth > 6) {
-            return;
-        }
-
-        foreach ($node as $key => $value) {
-            if (is_string($key) && in_array($key, array('productId', 'referenceId'), true) && is_scalar($value)) {
-                $product_ids[] = (string) $value;
-            } elseif ($key === 'planId' && is_scalar($value)) {
-                $plan_ids[] = (string) $value;
-            } elseif (is_string($key) && in_array($key, array('plans', 'modifiedPlans', 'plan'), true)) {
-                self::collect_plan_ids($value, $plan_ids);
-                self::collect_record_ids($value, $product_ids, $plan_ids, $depth + 1);
-            } elseif (is_array($value)) {
-                self::collect_record_ids($value, $product_ids, $plan_ids, $depth + 1);
-            }
-        }
-    }
-
-    /**
-     * Gather plan "id" values under a plans node.
-     *
-     * @param mixed $node     Plans node.
-     * @param array $plan_ids Collected plan ids.
-     * @return void
-     */
-    private static function collect_plan_ids($node, &$plan_ids)
-    {
-        if (!is_array($node)) {
-            return;
-        }
-
-        if (isset($node['id']) && is_scalar($node['id'])) {
-            $plan_ids[] = (string) $node['id'];
-        }
-
-        foreach ($node as $value) {
-            if (is_array($value)) {
-                self::collect_plan_ids($value, $plan_ids);
-            }
-        }
     }
 
     /**
